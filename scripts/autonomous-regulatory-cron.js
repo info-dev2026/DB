@@ -405,6 +405,11 @@ async function runAutonomousCycle() {
     connectionString: DATABASE_URL,
     ssl: { rejectUnauthorized: false },
     max: 5,
+    idleTimeoutMillis: 10000,
+    connectionTimeoutMillis: 15000,
+  });
+  pool.on('error', (err) => {
+    console.warn('⚠️ Postgres pool idle client error (handled):', err.message);
   });
 
   try {

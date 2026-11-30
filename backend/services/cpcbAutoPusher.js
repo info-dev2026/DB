@@ -857,7 +857,10 @@ async function pushBoardConfig(boardConfig) {
   }
 
   const groupResults = [];
-  const isCloudRunner = Boolean(process.env.RENDER || process.env.GITHUB_ACTIONS || process.env.NODE_ENV === 'production');
+  const isCloudRunner = Boolean(
+    (process.env.RENDER || process.env.GITHUB_ACTIONS || process.env.NODE_ENV === 'production') &&
+    !process.env.WEBSITE_SITE_NAME
+  );
 
   const dustMeta = (effectiveTokens && effectiveTokens.__dust_meta) || {};
   const rawSerial = String(dustMeta.serialNumber || cleanStationId || cleanDeviceId || 'SZ001').trim();

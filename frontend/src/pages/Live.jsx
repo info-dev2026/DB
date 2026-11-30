@@ -367,6 +367,8 @@ export default function Live() {
   allCredsRef.current = allCreds;
   const isPushingRef = useRef(false);
   isPushingRef.current = pushing || autoPushInProgress || testing;
+  const triggerAutoPushRef = useRef(null);
+  const doMultiPushRef = useRef(null);
 
   /* Auto-select site from query param ?site=... */
   useEffect(() => {
@@ -1455,18 +1457,21 @@ export default function Live() {
     if (!autoPushEnabled) return;
     setSecondsUntilNextPush(getSecondsUntilNextBoundary());
 
+    const getCurrentSlotId = () => Math.floor((Date.now() + 5.5 * 3600000) / (15 * 60 * 1000));
+    if (lastAutoPushedSlotRef.current === null) {
+      lastAutoPushedSlotRef.current = getCurrentSlotId();
+    }
+
     const intervalId = setInterval(() => {
       const remaining = getSecondsUntilNextBoundary();
       setSecondsUntilNextPush(remaining);
 
       // Current 15-minute slot boundary identifier
-      const istEpoch = Date.now() + 5.5 * 3600000;
-      const currentSlotId = Math.floor(istEpoch / (15 * 60 * 1000));
+      const currentSlotId = getCurrentSlotId();
 
-      // Slot rollover occurs when remaining is at or near 0, or right after reset (remaining >= 897)
-      const isAtSlotBoundary = remaining <= 1 || remaining >= 897;
-
-      if (isAtSlotBoundary && lastAutoPushedSlotRef.current !== currentSlotId) {
+      // Trigger whenever we cross into a new 15-minute slot (:00, :15, :30, :45),
+      // even if the browser tab throttled setInterval past remaining === 0.
+      if (currentSlotId > lastAutoPushedSlotRef.current) {
         lastAutoPushedSlotRef.current = currentSlotId;
 
         // Actively transmit if not currently busy
@@ -1494,12 +1499,12 @@ export default function Live() {
                 currentDraft.publicKeyPem?.trim()
               );
 
-          if (currentMultiMode && currentMulti && currentMulti.length > 0) {
+          if (currentMultiMode && currentMulti && currentMulti.length > 0 && doMultiPushRef.current) {
             toast('⏰ 15-Minute boundary reached: Auto-transmitting to selected boards...', { icon: '📡' });
-            doMultiPush(false, true);
-          } else if (hasValidCreds) {
+            doMultiPushRef.current(false, true);
+          } else if (hasValidCreds && triggerAutoPushRef.current) {
             toast(`⏰ 15-Minute boundary reached: Auto-transmitting to ${currentBoard?.code || 'CPCB'}...`, { icon: '📡' });
-            triggerAutoPush(true);
+            triggerAutoPushRef.current(true);
           }
         }
 
@@ -1597,6 +1602,9 @@ export default function Live() {
     }
   };
 
+  doMultiPushRef.current = doMultiPush;
+  triggerAutoPushRef.current = triggerAutoPush;
+
   const toggleAutoPush = async (enableState) => {
     const next = enableState !== undefined ? enableState : !autoPushEnabled;
     setAutoPushEnabled(next);
@@ -1692,8 +1700,12 @@ export default function Live() {
     try {
       toast.loading('⚡ Triggering 24/7 cloud cron across all registered sites...', { id: 'cron-all' });
       const res = await api.triggerAutoPushNow(null, null);
-      const count = (res && (res.processedCount || res.count || (res.results && res.results.length))) || 'all';
-      toast.success(`⚡ Cron executed across ${count} sites in parallel!`, { id: 'cron-all' });
+      if (!res || res.ok === false) {
+        throw new Error((res && res.error) || 'Failed to trigger cron across sites');
+      }
+      const summary = res.summary || res;
+      const count = summary.processedCount || summary.count || (summary.results && summary.results.length) || 0;
+      toast.success(`⚡ Cron executed across ${count} site(s) in parallel!`, { id: 'cron-all' });
       refreshCloudStatus();
       if (showMultiSiteModal) fetchMultiSiteConfigs();
     } catch (e) {
@@ -3894,7 +3906,10 @@ export default function Live() {
                         try {
                           toast.loading(`Triggering cron cycle for ${siteKeyId}...`, { id: 'cron-trig' });
                           if (api.triggerAutoPushNow) {
-                            await api.triggerAutoPushNow(siteKeyId, selectedBoard?.code || 'CPCB');
+                            const res = await api.triggerAutoPushNow(siteKeyId, selectedBoard?.code || 'CPCB');
+                            if (res && res.ok === false) {
+                              throw new Error(res.error || 'Cron trigger failed');
+                            }
                           }
                           await refreshCloudStatus();
                           toast.success('⚡ Cron transmission executed!', { id: 'cron-trig' });

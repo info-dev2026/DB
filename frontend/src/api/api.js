@@ -553,30 +553,13 @@ export const api = {
   },
 
   triggerAutoPushNow: async (siteId = null, boardCode = null) => {
-    const isProdBrowser = typeof window !== 'undefined' && !isLocal;
-    if (isProdBrowser && !siteId) {
-      // In browser, trigger cloud edge relay or backend
-      try {
-        const res = await fetch('/api/live-push');
-        const json = await res.json();
-        if (json && json.ok) return json;
-      } catch (e) {}
-    }
     return request('/live/autopush/trigger', {
       method: 'POST',
       body: { siteId, boardCode },
-    }).catch(() => ({ ok: false }));
+    }).catch((err) => ({ ok: false, error: err?.message || 'Cron trigger failed' }));
   },
 
   getAllBoardConfigs: async () => {
-    const isProdBrowser = typeof window !== 'undefined' && !isLocal;
-    if (isProdBrowser) {
-      try {
-        const res = await fetch('/api/board-config?all=true');
-        const json = await res.json();
-        if (json && json.ok) return json;
-      } catch (e) {}
-    }
     return request('/live/autopush/status').catch(() => ({ ok: false, configs: [] }));
   },
 
@@ -612,23 +595,6 @@ export const api = {
     request('/live/autopush/status').catch(() => ({ ok: false })),
 
   toggleAutoPushSite: async (siteId, enabled, boardCode) => {
-    const isProdBrowser = typeof window !== 'undefined' && !isLocal;
-    if (isProdBrowser) {
-      try {
-        const res = await fetch('/api/board-config', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            siteId,
-            boardCode: boardCode || 'ALL',
-            autoPush: Boolean(enabled),
-            action: enabled ? 'start' : 'stop',
-          }),
-        });
-        const json = await res.json();
-        if (json && json.ok) return json;
-      } catch (e) {}
-    }
     return request('/live/autopush/toggle/' + encodeURIComponent(siteId), {
       method: 'POST',
       body: { enabled, boardCode, action: enabled ? 'start' : 'stop' },

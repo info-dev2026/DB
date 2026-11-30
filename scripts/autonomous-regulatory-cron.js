@@ -798,6 +798,24 @@ async function runAutonomousCycle() {
     console.log(`  Transmission Complete: ${successCount} Succeeded · ${failCount} Failed`);
     console.log('============================================================\n');
 
+    // Also trigger Azure Backend (saaphzone-backend.azurewebsites.net) so Azure's database sites are pushed
+    const azureBase = process.env.AZURE_BACKEND_URL || 'https://saaphzone-backend.azurewebsites.net';
+    try {
+      console.log(`🌐 Triggering Azure Backend 15-min cron (${azureBase}/api/portal/live/autopush/trigger)...`);
+      const azureRes = await postToRegulatoryBoard(
+        `${azureBase}/api/portal/live/autopush/trigger`,
+        { 'Content-Type': 'application/json' },
+        {},
+        120000
+      );
+      const summary = azureRes.json?.summary || azureRes.json || {};
+      console.log(
+        `✅ Azure Backend Cron: processed=${summary.processedCount ?? '?'}, success=${summary.successCount ?? '?'}, failed=${summary.failedCount ?? '?'}`
+      );
+    } catch (azureErr) {
+      console.warn(`⚠️ Azure Backend Cron trigger: ${azureErr.message}`);
+    }
+
     await pool.end();
     return { total: configs.length, successful: successCount, failed: failCount };
   } catch (err) {

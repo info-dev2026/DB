@@ -1,0 +1,58 @@
+name: Deploy Dashboard to Azure
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'frontend/**'
+      - '.github/workflows/deploy-dashboard.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy Dashboard
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          cd frontend
+          npm install --omit=dev
+
+      - name: Zip for deployment
+        run: |
+          cd frontend
+          zip -r ../dashboard_deploy.zip . \
+            --exclude "*.env" \
+            --exclude "*.git*" \
+            --exclude "node_modules/.cache/*"
+
+      - name: Deploy to Azure App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: saaphzone-dashboard
+          slot-name: production
+          publish-profile: ${{ secrets.AZURE_DASHBOARD_PUBLISH_PROFILE }}
+          package: ./dashboard_deploy.zip
+
+      - name: Health Check
+        run: |
+          echo "Waiting for app to start..."
+          sleep 20
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://saaphzone-dashboard.azurewebsites.net)
+          echo "Status: $STATUS"
+          if [ "$STATUS" = "200" ]; then
+            echo "Dashboard healthy!"
+          else
+            echo "Warning: Health check returned $STATUS"
+          fi

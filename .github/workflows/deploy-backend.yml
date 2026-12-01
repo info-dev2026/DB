@@ -1,0 +1,58 @@
+name: Deploy Backend to Azure
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'backend/**'
+      - '.github/workflows/deploy-backend.yml'
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    name: Deploy Backend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install dependencies
+        run: |
+          cd backend
+          npm install --omit=dev
+
+      - name: Zip for deployment
+        run: |
+          cd backend
+          zip -r ../backend_deploy.zip . \
+            --exclude "*.env" \
+            --exclude "*.git*" \
+            --exclude "node_modules/.cache/*"
+
+      - name: Deploy to Azure App Service
+        uses: azure/webapps-deploy@v3
+        with:
+          app-name: saaphzone-backend
+          slot-name: production
+          publish-profile: ${{ secrets.AZURE_BACKEND_PUBLISH_PROFILE }}
+          package: ./backend_deploy.zip
+
+      - name: Health Check
+        run: |
+          echo "Waiting for app to start..."
+          sleep 20
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://saaphzone-backend.azurewebsites.net/api/health)
+          echo "Status: $STATUS"
+          if [ "$STATUS" = "200" ]; then
+            echo "Backend healthy!"
+          else
+            echo "Warning: Health check returned $STATUS"
+          fi

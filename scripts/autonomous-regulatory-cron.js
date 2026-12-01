@@ -392,12 +392,152 @@ async function waitForBoundaryIfNecessary() {
 }
 
 /* ------------------------------------------------------------
+   Azure API Helpers (Board Configs & Live Parameter Readings)
+   ------------------------------------------------------------ */
+function fetchJson(targetUrl, headers = {}, timeoutMs = 20000) {
+  return new Promise((resolve, reject) => {
+    try {
+      const url = new URL(targetUrl);
+      const client = url.protocol === 'https:' ? https : http;
+      const req = client.request(
+        {
+          hostname: url.hostname,
+          port: url.port || (url.protocol === 'https:' ? 443 : 80),
+          path: url.pathname + (url.search || ''),
+          method: 'GET',
+          headers: { Accept: 'application/json', ...headers },
+          timeout: timeoutMs,
+        },
+        (res) => {
+          let raw = '';
+          res.on('data', (c) => (raw += c));
+          res.on('end', () => {
+            try {
+              resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, json: JSON.parse(raw) });
+            } catch {
+              resolve({ ok: false, status: res.statusCode, body: raw });
+            }
+          });
+        }
+      );
+      req.on('timeout', () => req.destroy(new Error(`GET ${url.pathname} timed out`)));
+      req.on('error', reject);
+      req.end();
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+function resolveDustApiUrl(rawUrl, stationId) {
+  const trimmed = String(rawUrl || '').trim();
+  if (trimmed && !trimmed.includes('cems.cpcb.gov.in')) {
+    return trimmed;
+  }
+  const st = String(stationId || '').trim().toUpperCase();
+  if (st.startsWith('DPC')) {
+    return 'https://dustportal.uppcb.in/sensorapi/api/AirQuality/PostSensorData';
+  }
+  return 'https://dustcontroldpcc.delhi.gov.in/api/AirQuality/PostSensorData';
+}
+
+async function fetchAzureBoardConfigs(azureBase) {
+  const statusRes = await fetchJson(`${azureBase}/api/portal/live/autopush/status`, {}, 20000);
+  if (!statusRes.ok || !statusRes.json || !Array.isArray(statusRes.json.sites)) {
+    throw new Error(`Azure autopush/status returned HTTP ${statusRes.status}`);
+  }
+
+  const candidateSites = [
+    ...new Set(
+      statusRes.json.sites
+        .filter((s) => s.autoPush !== false && String(s.stationId || '').trim() !== '')
+        .map((s) => String(s.siteId || '').trim())
+        .filter(Boolean)
+    ),
+  ];
+
+  const azureConfigs = [];
+  const BATCH = 10;
+  for (let i = 0; i < candidateSites.length; i += BATCH) {
+    const slice = candidateSites.slice(i, i + BATCH);
+    const settled = await Promise.allSettled(
+      slice.map((siteId) => fetchJson(`${azureBase}/api/portal/live/boards/${encodeURIComponent(siteId)}`, {}, 15000))
+    );
+    for (const r of settled) {
+      if (r.status !== 'fulfilled' || !r.value.ok || !r.value.json || !Array.isArray(r.value.json.boards)) continue;
+      for (const b of r.value.json.boards) {
+        if (b.autoPush === false) continue;
+        const boardCode = String(b.boardCode || 'CPCB').trim().toUpperCase();
+        const stationId = String(b.stationId || '').trim();
+        const deviceId = String(b.deviceId || (boardCode === 'DUST' ? stationId : '') || '').trim();
+        const tokenId = String(b.tokenId || '').trim();
+        const publicKeyPem = b.publicKeyPem || '';
+        if (!stationId || !tokenId) continue;
+        if (boardCode !== 'DUST' && !deviceId) continue;
+        if (boardCode === 'CPCB' && !String(publicKeyPem).trim()) continue;
+
+        const apiUrl = boardCode === 'DUST'
+          ? resolveDustApiUrl(b.apiUrl, stationId)
+          : (String(b.apiUrl || '').trim() || 'https://cems.cpcb.gov.in/v1.0/industry/data');
+
+        azureConfigs.push({
+          id: null,
+          fromAzure: true,
+          site_code: String(b.siteCode || r.value.json.siteId).trim(),
+          board_code: boardCode,
+          api_url: apiUrl,
+          station_id: stationId,
+          device_id: deviceId,
+          token_id: tokenId,
+          public_key_pem: publicKeyPem,
+          payload_mode: b.payloadMode || 'standard',
+          parameters: Array.isArray(b.parameters) ? b.parameters : [],
+          param_units: (typeof b.paramUnits === 'object' && b.paramUnits !== null) ? b.paramUnits : {},
+          param_tokens: (typeof b.paramTokens === 'object' && b.paramTokens !== null) ? b.paramTokens : {},
+        });
+      }
+    }
+  }
+  return azureConfigs;
+}
+
+async function fetchAzureLiveParams(azureBase) {
+  const map = new Map();
+  try {
+    const res = await fetchJson(
+      `${azureBase}/api/datalogger/parameters`,
+      { 'x-device-key': process.env.DEVICE_API_KEY || 'sz_generic_logger_key_2026' },
+      20000
+    );
+    const list = (res.ok && res.json && Array.isArray(res.json.parameters)) ? res.json.parameters : [];
+    for (const p of list) {
+      const sc = String(p.siteCode || '').trim();
+      if (!sc) continue;
+      if (!map.has(sc)) map.set(sc, []);
+      map.get(sc).push({
+        key: p.key,
+        name: p.name || p.key,
+        value: p.currentValue,
+        unit: p.unit,
+        limit: p.limit,
+        signal: p.signal,
+      });
+    }
+  } catch (err) {
+    console.warn(`⚠️ Could not fetch Azure live parameters: ${err.message}`);
+  }
+  return map;
+}
+
+/* ------------------------------------------------------------
    Main Autonomous Transmission Cycle
    ------------------------------------------------------------ */
 async function runAutonomousCycle() {
+  const azureBase = process.env.AZURE_BACKEND_URL || 'https://saaphzone-backend.azurewebsites.net';
   console.log('============================================================');
   console.log('  🚀 24/7 Autonomous Regulatory Transmission Cycle');
   console.log('  IST Time:', formatIstTimestamp());
+  console.log('  Azure API:', azureBase);
   console.log('  Database:', DATABASE_URL.replace(/:[^:@]+@/, ':***@'));
   console.log('============================================================\n');
 
@@ -413,26 +553,53 @@ async function runAutonomousCycle() {
   });
 
   try {
-    // 1. Fetch all configured regulatory boards (including CPCB, Dust Portal & SPCBs)
-    const configsRes = await pool.query(`
-      SELECT * FROM board_configs
-      WHERE auto_push = true
-        AND TRIM(COALESCE(station_id, '')) != ''
-        AND (TRIM(COALESCE(device_id, '')) != '' OR UPPER(COALESCE(board_code, '')) = 'DUST')
-        AND TRIM(COALESCE(token_id, '')) != ''
-        AND (TRIM(COALESCE(public_key_pem, '')) != '' OR UPPER(COALESCE(board_code, '')) != 'CPCB');
-    `);
+    // 1. Fetch board configs from Azure API (primary) and PostgreSQL (fallback/supplement)
+    let azureConfigs = [];
+    try {
+      azureConfigs = await fetchAzureBoardConfigs(azureBase);
+      console.log(`☁️ Loaded ${azureConfigs.length} active board configurations from Azure.`);
+    } catch (azErr) {
+      console.warn(`⚠️ Could not load board configs from Azure: ${azErr.message}`);
+    }
 
-    const configs = configsRes.rows;
-    console.log(`📋 Found ${configs.length} active regulatory board configurations in PostgreSQL.\n`);
+    let pgConfigs = [];
+    let pgAvailable = true;
+    try {
+      const configsRes = await pool.query(`
+        SELECT * FROM board_configs
+        WHERE auto_push = true
+          AND TRIM(COALESCE(station_id, '')) != ''
+          AND (TRIM(COALESCE(device_id, '')) != '' OR UPPER(COALESCE(board_code, '')) = 'DUST')
+          AND TRIM(COALESCE(token_id, '')) != ''
+          AND (TRIM(COALESCE(public_key_pem, '')) != '' OR UPPER(COALESCE(board_code, '')) != 'CPCB');
+      `);
+      pgConfigs = configsRes.rows || [];
+      console.log(`📋 Loaded ${pgConfigs.length} active board configurations from PostgreSQL.`);
+    } catch (pgErr) {
+      pgAvailable = false;
+      console.warn(`⚠️ PostgreSQL query failed (${pgErr.message}). Continuing with Azure configurations...`);
+    }
+
+    // Merge configs (Azure takes precedence for identical site_code + board_code)
+    const mergedMap = new Map();
+    for (const cfg of pgConfigs) {
+      const k = `${String(cfg.site_code || '').trim().toUpperCase()}|${String(cfg.board_code || 'CPCB').trim().toUpperCase()}`;
+      mergedMap.set(k, cfg);
+    }
+    for (const cfg of azureConfigs) {
+      const k = `${String(cfg.site_code || '').trim().toUpperCase()}|${String(cfg.board_code || 'CPCB').trim().toUpperCase()}`;
+      mergedMap.set(k, cfg);
+    }
+    const configs = Array.from(mergedMap.values());
+    console.log(`📋 Total active regulatory board configurations: ${configs.length}\n`);
 
     if (configs.length === 0) {
-      console.log('ℹ️ No active board configurations found in PostgreSQL yet.');
-      console.log('👉 To configure, save your credentials in the Live Push page or run:');
-      console.log('   node scripts/setup-cpcb-credentials.js --site <SITE_CODE> ...\n');
-      await pool.end();
+      console.log('ℹ️ No active board configurations found.');
+      await pool.end().catch(() => {});
       return { total: 0, successful: 0, failed: 0 };
     }
+
+    const azureParamsMap = await fetchAzureLiveParams(azureBase);
 
     const alignedTs = get15MinuteAlignedTimestamp();
     let successCount = 0;
@@ -446,7 +613,9 @@ async function runAutonomousCycle() {
         batch.map(async (cfg) => {
           const siteCode = cfg.site_code;
           const boardCode = String(cfg.board_code || 'CPCB').trim().toUpperCase();
-          const apiUrl = cfg.api_url || 'https://cems.cpcb.gov.in/v1.0/industry/data';
+          const apiUrl = boardCode === 'DUST'
+            ? resolveDustApiUrl(cfg.api_url, cfg.station_id)
+            : (String(cfg.api_url || '').trim() || 'https://cems.cpcb.gov.in/v1.0/industry/data');
           const stationId = (cfg.station_id || '').trim();
           const deviceId = (cfg.device_id || (boardCode === 'DUST' ? stationId : '') || '').trim();
           const tokenId = (cfg.token_id || '').trim();
@@ -458,29 +627,36 @@ async function runAutonomousCycle() {
           console.log(`📡 Transmitting ${siteCode} [${boardCode}] -> Station: ${stationId}, Device: ${deviceId}`);
 
           let isSiteOffline = true;
-          let dbParams = [];
+          let dbParams = azureParamsMap.get(siteCode) || [];
           let siteLat = 28.116096;
           let siteLng = 76.781141;
-          try {
-            const siteRes = await pool.query(
-              'SELECT id, site_code, lat, lng, last_seen_at FROM sites WHERE site_code = $1 LIMIT 1;',
-              [siteCode]
-            );
-            if (siteRes.rows.length > 0) {
-              const s = siteRes.rows[0];
-              const lastSeen = s.last_seen_at ? new Date(s.last_seen_at).getTime() : 0;
-              isSiteOffline = Date.now() - lastSeen > 20 * 60 * 1000;
-              if (s.lat) siteLat = parseFloat(s.lat);
-              if (s.lng) siteLng = parseFloat(s.lng);
 
-              const paramsRes = await pool.query(
-                'SELECT key, name, value, unit, "limit" FROM params WHERE site_code = $1;',
+          if (dbParams.length > 0 && dbParams.some((p) => p.signal && p.signal !== 'grey')) {
+            isSiteOffline = false;
+          }
+
+          if (pgAvailable && dbParams.length === 0) {
+            try {
+              const siteRes = await pool.query(
+                'SELECT id, site_code, lat, lng, last_seen_at FROM sites WHERE site_code = $1 LIMIT 1;',
                 [siteCode]
               );
-              dbParams = paramsRes.rows;
+              if (siteRes.rows.length > 0) {
+                const s = siteRes.rows[0];
+                const lastSeen = s.last_seen_at ? new Date(s.last_seen_at).getTime() : 0;
+                isSiteOffline = Date.now() - lastSeen > 20 * 60 * 1000;
+                if (s.lat) siteLat = parseFloat(s.lat);
+                if (s.lng) siteLng = parseFloat(s.lng);
+
+                const paramsRes = await pool.query(
+                  'SELECT key, name, value, unit, "limit" FROM params WHERE site_code = $1;',
+                  [siteCode]
+                );
+                dbParams = paramsRes.rows;
+              }
+            } catch (err) {
+              console.warn(`  ⚠️ Could not query live readings for ${siteCode}:`, err.message);
             }
-          } catch (err) {
-            console.warn(`  ⚠️ Could not query live readings for ${siteCode}:`, err.message);
           }
 
           const activeParamKeys = parameters.length > 0 ? parameters : (dbParams.length > 0 ? dbParams.map(p => p.key) : ['PM']);
@@ -781,20 +957,22 @@ async function runAutonomousCycle() {
           if (allOk) successCount++;
           else failCount++;
 
-          await pool.query(`
-            UPDATE board_configs SET
-              last_pushed_at = NOW(),
-              last_push_status = $1,
-              last_push_msg = $2,
-              last_duration_ms = $3,
-              updated_at = NOW()
-            WHERE id = $4;
-          `, [
-            allOk ? 'OK (200)' : `ERR (${firstResult.status})`,
-            String(combinedMsg).substring(0, 500),
-            totalDuration,
-            cfg.id,
-          ]).catch(() => {});
+          if (pgAvailable && cfg.id) {
+            await pool.query(`
+              UPDATE board_configs SET
+                last_pushed_at = NOW(),
+                last_push_status = $1,
+                last_push_msg = $2,
+                last_duration_ms = $3,
+                updated_at = NOW()
+              WHERE id = $4;
+            `, [
+              allOk ? 'OK (200)' : `ERR (${firstResult.status})`,
+              String(combinedMsg).substring(0, 500),
+              totalDuration,
+              cfg.id,
+            ]).catch(() => {});
+          }
         })
       );
     }
@@ -804,14 +982,13 @@ async function runAutonomousCycle() {
     console.log('============================================================\n');
 
     // Also trigger Azure Backend (saaphzone-backend.azurewebsites.net) so Azure's database sites are pushed
-    const azureBase = process.env.AZURE_BACKEND_URL || 'https://saaphzone-backend.azurewebsites.net';
     try {
       console.log(`🌐 Triggering Azure Backend 15-min cron (${azureBase}/api/portal/live/autopush/trigger)...`);
       const azureRes = await postToRegulatoryBoard(
         `${azureBase}/api/portal/live/autopush/trigger`,
         { 'Content-Type': 'application/json' },
         {},
-        120000
+        15000
       );
       const summary = azureRes.json?.summary || azureRes.json || {};
       console.log(

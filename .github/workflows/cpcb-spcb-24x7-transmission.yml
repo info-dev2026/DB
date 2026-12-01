@@ -47,14 +47,8 @@ jobs:
             node scripts/autonomous-regulatory-cron.js --now
           fi
 
-      - name: Ping Cloud Schedulers & Sync Databases (Azure + Render)
+      - name: Ping Azure Cloud Scheduler
         run: |
-          # 1. Ping Vercel Serverless Regulatory Cron
-          echo "Pinging Vercel Serverless Function..."
-          curl -s "https://dashboard.saaphzone.com/api/live-push" --max-time 55 || true
-
-          # 2. Ping Azure & Render Backends and Trigger Regulatory Auto-Push
-          echo "Pinging Azure & Render Backends..."
+          echo "Pinging Azure Backend..."
           curl -s "https://saaphzone-backend.azurewebsites.net/api/health" --max-time 15 || true
-          curl -s "https://saaphzone-backend.onrender.com/api/health" --max-time 15 || true
           curl -s -X POST "https://saaphzone-backend.azurewebsites.net/api/portal/live/autopush/trigger" -H "Content-Type: application/json" -d '{}' --max-time 120 || true

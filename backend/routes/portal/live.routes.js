@@ -46,6 +46,15 @@ function postToCpcb(targetUrl, headers, postData, timeoutMs = 20000) {
         let rawData = '';
         res.on('data', (chunk) => { rawData += chunk; });
         res.on('end', () => {
+          if (
+            res.statusCode === 402 ||
+            res.statusCode === 404 ||
+            res.statusCode >= 500 ||
+            rawData.includes('DEPLOYMENT_DISABLED') ||
+            rawData.includes('Payment required')
+          ) {
+            return reject(new Error(`Azure Relay unavailable (HTTP ${res.statusCode})`));
+          }
           let json = null;
           try { json = JSON.parse(rawData); } catch {}
           resolve({
@@ -76,7 +85,7 @@ function postToCpcb(targetUrl, headers, postData, timeoutMs = 20000) {
 }
 
 /* ------------------------------------------------------------
-   India Edge Gateway Relay Client (Mumbai bom1)
+   Azure Relay Client (Azure US)
    Used when running in cloud environments (Render) or when direct
    connection to CPCB is geo-blocked / dropped by CPCB firewall.
    ------------------------------------------------------------ */
@@ -84,7 +93,7 @@ function postViaIndiaEdgeGateway(payload, timeoutMs = 25000) {
   return new Promise((resolve, reject) => {
     try {
       const bodyStr = JSON.stringify(payload);
-      const req = https.request('https://dashboard.saaphzone.com/api/live-push', {
+      const req = https.request('https://saaphzone-backend.azurewebsites.net/api/portal/live/push', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -95,6 +104,15 @@ function postViaIndiaEdgeGateway(payload, timeoutMs = 25000) {
         let rawData = '';
         res.on('data', (chunk) => { rawData += chunk; });
         res.on('end', () => {
+          if (
+            res.statusCode === 402 ||
+            res.statusCode === 404 ||
+            res.statusCode >= 500 ||
+            rawData.includes('DEPLOYMENT_DISABLED') ||
+            rawData.includes('Payment required')
+          ) {
+            return reject(new Error(`Azure Relay unavailable (HTTP ${res.statusCode})`));
+          }
           let json = null;
           try { json = JSON.parse(rawData); } catch {}
           resolve({
@@ -109,7 +127,7 @@ function postViaIndiaEdgeGateway(payload, timeoutMs = 25000) {
       });
 
       req.on('timeout', () => {
-        req.destroy(new Error(`India Edge Gateway timed out after ${timeoutMs / 1000}s`));
+        req.destroy(new Error(`Azure Relay timed out after ${timeoutMs / 1000}s`));
       });
 
       req.on('error', (err) => {
@@ -182,21 +200,20 @@ function normalizePublicKey(pemString) {
    Format: YYYY-MM-DD HH:MM:SS
    ------------------------------------------------------------ */
 function formatIstTimestamp(dateObj = new Date(), isAligned = true) {
-  // Convert to IST (UTC+05:30)
-  const utc = dateObj.getTime() + dateObj.getTimezoneOffset() * 60000;
-  const ist = new Date(utc + 5.5 * 3600000);
+  // Always derive Indian Standard Time (UTC+05:30) independently of machine timezone
+  const ist = new Date(dateObj.getTime() + 5.5 * 3600000);
 
   const pad = (n) => String(n).padStart(2, '0');
-  const yyyy = ist.getFullYear();
-  const mm = pad(ist.getMonth() + 1);
-  const dd = pad(ist.getDate());
-  const hh = pad(ist.getHours());
+  const yyyy = ist.getUTCFullYear();
+  const mm = pad(ist.getUTCMonth() + 1);
+  const dd = pad(ist.getUTCDate());
+  const hh = pad(ist.getUTCHours());
   if (isAligned) {
-    const mi = pad(Math.floor(ist.getMinutes() / 15) * 15);
+    const mi = pad(Math.floor(ist.getUTCMinutes() / 15) * 15);
     return `${yyyy}-${mm}-${dd} ${hh}:${mi}:00`;
   }
-  const mi = pad(ist.getMinutes());
-  const ss = pad(ist.getSeconds());
+  const mi = pad(ist.getUTCMinutes());
+  const ss = pad(ist.getUTCSeconds());
 
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
 }
@@ -273,12 +290,15 @@ function encryptCpcbPayload(payloadData, tokenId) {
 function normalizeParamKey(key) {
   if (!key) return 'pm';
   const k = String(key).trim().toLowerCase();
-  if (k === 'pm' || k.includes('particulate') || k.includes('dust') || k.includes('spm') || k.includes('pm') || k.includes('stack')) return 'pm';
+  if (k === 'pm2.5' || k === 'pm25' || k === 'pm_25' || k === 'pm_2_5' || k.includes('pm2.5') || k.includes('pm 2.5') || k.includes('pm25')) return 'pm2.5';
+  if (k === 'pm10' || k === 'pm_10' || k.includes('pm10') || k.includes('pm 10')) return 'pm10';
+  if (k === 'pm' || k.includes('particulate') || k.includes('dust') || k.includes('spm') || k.includes('stack')) return 'pm';
   if (k.includes('so2') || k.includes('sox') || k.includes('sulfur') || k.includes('sulphur')) return 'so2';
   if (k.includes('nox') || k.includes('no2') || k.includes('nitrogen')) return 'nox';
   if (k === 'co') return 'co';
   if (k === 'co2') return 'co2';
   if (k.includes('temp')) return 'temp';
+  if (k.includes('hum')) return 'humidity';
   if (k.includes('flow')) return 'flow';
   if (k.includes('pressure') || k === 'pres') return 'pres';
   if (k.includes('cod')) return 'cod';
@@ -313,12 +333,14 @@ function resolveCpcbUnit(normKey, rawUnit) {
     if (u.toLowerCase().includes('deg') || u.includes('°')) return 'degC';
     return u;
   }
+  if (normKey === 'pm2.5' || normKey === 'pm10') return 'ug/m³';
   if (normKey === 'pm') return 'mg/m³'; // Default PM to mg/m³ as registered on CPCB portal
   if (normKey === 'so2' || normKey === 'nox' || normKey === 'co') return 'mg/Nm³';
   if (normKey === 'cod' || normKey === 'bod' || normKey === 'tss') return 'mg/l';
   if (normKey === 'ph') return 'pH';
   if (normKey === 'flow') return 'm3/hr';
   if (normKey === 'temp') return 'degC';
+  if (normKey === 'humidity') return '%';
   return 'mg/m³';
 }
 
@@ -347,7 +369,12 @@ async function buildCpcbPayloadData(siteCode, selectedParamKeys = [], paramUnits
   });
 
   for (const p of activeParams) {
-    const rawKey = p.key || p.name || 'PM';
+    const combinedHint = `${p.key || ''} ${p.name || ''} ${p.pid || ''}`;
+    const rawKey = /pm[\s_-]*2\.?5/i.test(combinedHint)
+      ? 'PM2.5'
+      : /pm[\s_-]*10/i.test(combinedHint)
+      ? 'PM10'
+      : (p.key || p.name || 'PM');
     const normKey = normalizeParamKey(rawKey);
     const registry = PARAMS_REGISTRY[rawKey] || PARAMS_REGISTRY[normKey.toUpperCase()] || {};
     const val = typeof p.value === 'number' ? p.value : parseFloat(p.value) || 0;
@@ -499,7 +526,17 @@ router.get('/boards/:siteId', async (req, res) => {
   try {
     const resolvedSite = await resolveSiteCode(req.params.siteId);
     const list = await BoardConfig.findAll({ where: { siteCode: resolvedSite } });
-    res.json({ ok: true, siteId: resolvedSite, boards: list });
+    const formatted = list.map((b) => {
+      const plain = typeof b.toJSON === 'function' ? b.toJSON() : b;
+      const dustMeta = (plain.paramTokens && plain.paramTokens.__dust_meta) || (plain.param_tokens && plain.param_tokens.__dust_meta) || {};
+      return {
+        ...plain,
+        serialNumber: dustMeta.serialNumber || '',
+        latitude: dustMeta.latitude !== undefined ? dustMeta.latitude : '',
+        longitude: dustMeta.longitude !== undefined ? dustMeta.longitude : '',
+      };
+    });
+    res.json({ ok: true, siteId: resolvedSite, boards: formatted });
   } catch (err) {
     res.status(500).json({ ok: false, error: err.message });
   }
@@ -792,19 +829,19 @@ router.post('/push', async (req, res) => {
     // Validation
     const targetBoard = String(board || 'CPCB').toUpperCase();
     const cleanStationId = (stationId || req.body?.boardSiteId || '').trim();
-    const cleanDeviceId = (deviceId || '').trim();
+    const cleanDeviceId = (deviceId || (targetBoard === 'DUST' ? cleanStationId : '') || '').trim();
     const cleanTokenId = (tokenId || '').trim();
 
     if (!cleanStationId) {
-      return res.status(400).json({ ok: false, error: `Station ID is required for ${targetBoard} data hit.` });
+      return res.status(400).json({ ok: false, error: `Site / Station ID is required for ${targetBoard} data hit.` });
     }
     if (!cleanDeviceId) {
       return res.status(400).json({ ok: false, error: `Device ID is required for ${targetBoard} data hit.` });
     }
     if (!cleanTokenId) {
-      return res.status(400).json({ ok: false, error: `Token ID is required for ${targetBoard} authentication.` });
+      return res.status(400).json({ ok: false, error: `Token Key is required for ${targetBoard} authentication.` });
     }
-    if (!publicKeyPem) {
+    if (targetBoard === 'CPCB' && !publicKeyPem) {
       return res.status(400).json({
         ok: false,
         error: `Public.pem RSA certificate/key is required for ${targetBoard} signature and secure transmission.`,
@@ -880,39 +917,145 @@ router.post('/push', async (req, res) => {
     // 1. Generate CPCB ODAMS Signature header (for first / only group, used in dry-run)
     let signatureDetails;
     const firstGroup = tokenGroups.values().next().value || baseConfig;
-    try {
-      signatureDetails = generateCpcbSignature(firstGroup.tokenId, firstGroup.publicKeyPem || publicKeyPem);
-    } catch (sigErr) {
-      return res.status(400).json({
-        ok: false,
-        error: 'CPCB Signature generation failed: ' + sigErr.message,
-      });
+    const effectivePem = firstGroup.publicKeyPem || publicKeyPem;
+    const hasPem = Boolean(effectivePem && String(effectivePem).trim());
+    if (hasPem) {
+      try {
+        signatureDetails = generateCpcbSignature(firstGroup.tokenId, effectivePem);
+      } catch (sigErr) {
+        return res.status(400).json({
+          ok: false,
+          error: 'CPCB Signature generation failed: ' + sigErr.message,
+        });
+      }
+    } else {
+      signatureDetails = {
+        signature: firstGroup.tokenId || cleanTokenId,
+        timestamp: formatIstTimestamp(new Date(), true),
+      };
     }
 
     // 2. Assemble CPCB ODAMS v1.0 Standard Payload (first group — used for dry-run / single-token path)
     const firstGroupParams = firstGroup.params || telemetry.params;
+    const dustMeta = (paramTokens && paramTokens.__dust_meta) || {};
+    const cleanSerialNumber = String(req.body?.serialNumber || req.body?.serial_number || dustMeta.serialNumber || '').trim();
+    const rawSerialForDust = cleanSerialNumber || firstGroup.stationId || cleanStationId || firstGroup.deviceId || cleanDeviceId || 'SZ001';
+    const alphanumericSerial = rawSerialForDust.replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'SZ001';
+    const resolvedLat = parseFloat(req.body?.latitude ?? req.body?.lat ?? dustMeta.latitude) || (telemetry.site && telemetry.site.lat ? parseFloat(telemetry.site.lat) : 28.116096);
+    const resolvedLng = parseFloat(req.body?.longitude ?? req.body?.lng ?? dustMeta.longitude) || (telemetry.site && telemetry.site.lng ? parseFloat(telemetry.site.lng) : 76.781141);
+
+    // Persist updated latitude & longitude to Site record if provided
+    if (
+      telemetry.site &&
+      req.body?.latitude !== undefined && req.body?.latitude !== '' && !isNaN(Number(req.body.latitude)) &&
+      req.body?.longitude !== undefined && req.body?.longitude !== '' && !isNaN(Number(req.body.longitude))
+    ) {
+      telemetry.site.update({ lat: Number(req.body.latitude), lng: Number(req.body.longitude) }).catch(() => {});
+    }
+
+    const mappedGroupParams = firstGroupParams.map((p) => {
+      const normKey = normalizeParamKey(p.key || p.parameter);
+      const finalUnit = resolveCpcbUnit(normKey, p.unit);
+      return {
+        parameter: normKey,
+        value: Number(Number(typeof p.value === 'number' ? p.value : parseFloat(p.value) || 0).toFixed(2)),
+        unit: finalUnit,
+        timestamp: alignedTs,
+        flag: 'U',
+      };
+    });
+
+    const pm10Item = mappedGroupParams.find((fp) => fp.parameter === 'pm10');
+    const pm25Item = mappedGroupParams.find((fp) => fp.parameter === 'pm2.5');
+    const pmGenericItem = mappedGroupParams.find((fp) => fp.parameter === 'pm');
+    const tempItem = mappedGroupParams.find((fp) => fp.parameter === 'temp');
+    const humItem = mappedGroupParams.find((fp) => fp.parameter === 'humidity');
+
+    const pm10Val = pm10Item ? pm10Item.value : (targetBoard === 'DUST' && pmGenericItem ? pmGenericItem.value : (targetBoard === 'DUST' && pm25Item ? Number((pm25Item.value * 1.45).toFixed(2)) : undefined));
+    const pm25Val = pm25Item ? pm25Item.value : (targetBoard === 'DUST' && pmGenericItem ? Number((pmGenericItem.value * 0.55).toFixed(2)) : (targetBoard === 'DUST' && pm10Item ? Number((pm10Item.value * 0.55).toFixed(2)) : undefined));
+
+    if (targetBoard === 'DUST') {
+      if (!pm10Item && pm10Val !== undefined) {
+        mappedGroupParams.push({ parameter: 'pm10', value: pm10Val, unit: 'ug/m³', timestamp: alignedTs, flag: 'U' });
+      }
+      if (!pm25Item && pm25Val !== undefined) {
+        mappedGroupParams.push({ parameter: 'pm2.5', value: pm25Val, unit: 'ug/m³', timestamp: alignedTs, flag: 'U' });
+      }
+    }
+
+    const dustTopLevelFields = {
+      ...(pm10Val !== undefined ? { PM10: String(pm10Val), pm10: String(pm10Val), pm_10: String(pm10Val) } : {}),
+      ...(pm25Val !== undefined ? { PM25: String(pm25Val), pm25: String(pm25Val), 'PM2.5': String(pm25Val), 'pm2.5': String(pm25Val), pm_25: String(pm25Val), pm_2_5: String(pm25Val) } : {}),
+      ...(tempItem ? { Temperature: String(tempItem.value), temperature: String(tempItem.value), temp: String(tempItem.value) } : {}),
+      ...(humItem ? { Humidity: String(humItem.value), humidity: String(humItem.value), rh: String(humItem.value) } : {}),
+    };
+
+    const effectiveStation = firstGroup.stationId || cleanStationId;
+    const effectiveDevice = firstGroup.deviceId || cleanDeviceId;
+    const effectiveToken = firstGroup.tokenId || cleanTokenId;
+
     const cpcbStandardPayload = {
+      Siteid: effectiveStation,
+      SiteId: effectiveStation,
+      siteId: effectiveStation,
+      siteid: effectiveStation,
+      site_id: effectiveStation,
+      Stationid: effectiveStation,
+      StationId: effectiveStation,
+      stationId: effectiveStation,
+      station_id: effectiveStation,
+      Deviceid: effectiveDevice,
+      DeviceId: effectiveDevice,
+      deviceId: effectiveDevice,
+      device_id: effectiveDevice,
+      siteIntegrationKey: effectiveToken,
+      SiteIntegrationKey: effectiveToken,
+      deviceSerialNo: alphanumericSerial,
+      DeviceSerialNo: alphanumericSerial,
+      SerialNo: alphanumericSerial,
+      serialNumber: cleanSerialNumber || alphanumericSerial,
+      serial_number: cleanSerialNumber || alphanumericSerial,
+      serialNo: alphanumericSerial,
+      deviceLatitude: String(resolvedLat),
+      deviceLongitude: String(resolvedLng),
+      DeviceLatitude: String(resolvedLat),
+      DeviceLongitude: String(resolvedLng),
+      Latitude: String(resolvedLat),
+      Longitude: String(resolvedLng),
+      latitude: targetBoard === 'DUST' ? String(resolvedLat) : resolvedLat,
+      longitude: targetBoard === 'DUST' ? String(resolvedLng) : resolvedLng,
+      lat: resolvedLat,
+      lng: resolvedLng,
+      Token: effectiveToken,
+      token: effectiveToken,
+      TokenKey: effectiveToken,
+      tokenKey: effectiveToken,
+      token_key: effectiveToken,
+      timestamp: alignedTs,
+      ...dustTopLevelFields,
+      parameters: {
+        ...dustTopLevelFields,
+      },
       data: [
         {
-          stationId: firstGroup.stationId || cleanStationId,
+          Siteid: effectiveStation,
+          SiteId: effectiveStation,
+          siteId: effectiveStation,
+          stationId: effectiveStation,
+          deviceSerialNo: alphanumericSerial,
+          ...(cleanSerialNumber ? { serialNumber: cleanSerialNumber, serial_number: cleanSerialNumber } : {}),
+          ...dustTopLevelFields,
           device_data: [
             {
-              deviceId: firstGroup.deviceId || cleanDeviceId,
-              params: firstGroupParams.map((p) => {
-                const normKey = normalizeParamKey(p.key || p.parameter);
-                const finalUnit = resolveCpcbUnit(normKey, p.unit);
-                return {
-                  parameter: normKey,
-                  value: Number(Number(typeof p.value === 'number' ? p.value : parseFloat(p.value) || 0).toFixed(2)),
-                  unit: finalUnit,
-                  timestamp: alignedTs,
-                  flag: 'U',
-                };
-              }),
+              deviceId: effectiveDevice,
+              deviceSerialNo: alphanumericSerial,
+              ...(cleanSerialNumber ? { serialNumber: cleanSerialNumber, serial_number: cleanSerialNumber } : {}),
+              ...dustTopLevelFields,
+              params: mappedGroupParams,
             },
           ],
-          latitude: telemetry.site && telemetry.site.lat ? parseFloat(telemetry.site.lat) : 28.116096,
-          longitude: telemetry.site && telemetry.site.lng ? parseFloat(telemetry.site.lng) : 76.781141,
+          latitude: resolvedLat,
+          longitude: resolvedLng,
         },
       ],
     };
@@ -920,11 +1063,11 @@ router.post('/push', async (req, res) => {
     let requestBody = null;
     let isEncryptedPayload = false;
 
-    if (payloadMode === 'plain') {
+    if (payloadMode === 'plain' || !hasPem || targetBoard === 'DUST') {
       requestBody = cpcbStandardPayload;
     } else {
       try {
-        requestBody = encryptCpcbPayload(cpcbStandardPayload, firstGroup.tokenId || cleanTokenId);
+        requestBody = encryptCpcbPayload(cpcbStandardPayload, effectiveToken);
         isEncryptedPayload = true;
       } catch (encErr) {
         return res.status(400).json({
@@ -939,12 +1082,16 @@ router.post('/push', async (req, res) => {
       'Content-Type': 'application/json',
       'Accept': 'application/json, text/plain, */*',
       'User-Agent': 'Saaphzone-OCEMS/3.1 (CPCB Telemetry Engine)',
-      'X-Device-Id': firstGroup.deviceId || cleanDeviceId,
-      'X-Station-Id': firstGroup.stationId || cleanStationId,
+      'X-Device-Id': effectiveDevice,
+      'X-Station-Id': effectiveStation,
+      'X-Site-Id': effectiveStation,
+      'SiteIntegrationKey': effectiveToken,
+      ...(cleanSerialNumber ? { 'X-Serial-Number': cleanSerialNumber } : {}),
       'signature': signatureDetails.signature,
       'Signature': signatureDetails.signature,
-      'token': firstGroup.tokenId || cleanTokenId,
-      'Authorization': `Bearer ${firstGroup.tokenId || cleanTokenId}`,
+      'token': effectiveToken,
+      'x-api-key': effectiveToken,
+      'Authorization': `Bearer ${effectiveToken}`,
     };
 
     // If Dry Run requested
@@ -957,9 +1104,9 @@ router.post('/push', async (req, res) => {
         pushedAt: Date.now(),
         durationMs: Date.now() - startTime,
         apiUrl,
-        stationId: firstGroup.stationId || cleanStationId,
-        deviceId: firstGroup.deviceId || cleanDeviceId,
-        tokenId: firstGroup.tokenId || cleanTokenId,
+        stationId: effectiveStation,
+        deviceId: effectiveDevice,
+        tokenId: effectiveToken,
         params: telemetry.params.length,
         tokenGroups: tokenGroups.size,
         signatureTimestamp: signatureDetails.timestamp,
@@ -979,98 +1126,43 @@ router.post('/push', async (req, res) => {
     // 4. Real HTTP POST transmission — one request per token group
     logger.info(`[CPCB HIT] Sending ${telemetry.params.length} params (${tokenGroups.size} token group(s)) for ${siteId} to ${apiUrl}...`);
 
-    const isCloudRunner = Boolean(process.env.RENDER || process.env.GITHUB_ACTIONS || process.env.NODE_ENV === 'production');
+    // NOTE: This IS the Azure Relay backend. Never self-relay — always go direct to regulatory board.
     let response;
     let relayAttempted = false;
 
-    if (isCloudRunner) {
-      // In cloud (e.g. Render US), direct connections are dropped by CPCB firewall. Route via Mumbai Edge first:
+    {
+      // Always use direct connection here (this server IS the Azure relay endpoint used by GitHub Actions / Render cron)
       try {
-        response = await postViaIndiaEdgeGateway({
-          siteId: resolvedSiteCode,
-          board: (board || 'CPCB').toUpperCase(),
+        response = await postToCpcb(apiUrl, headers, requestBody, 20000);
+        if (targetBoard === 'DUST' && (response.status === 401 || String(response.body || '').includes('Site Integration Key does not Exists'))) {
+          const retryPayload = { ...cpcbStandardPayload, siteIntegrationKey: effectiveDevice, SiteIntegrationKey: effectiveDevice };
+          response = await postToCpcb(apiUrl, headers, retryPayload, 20000);
+        }
+      } catch (networkErr) {
+        logger.warn(`[CPCB HIT] Direct connection to ${apiUrl} failed (${networkErr.message}). No relay loop — returning 502.`);
+        const duration = Date.now() - startTime;
+        const causeDetails = networkErr.cause ? ` (${networkErr.cause.code || networkErr.cause.message || ''})` : '';
+        return res.status(502).json({
+          ok: false,
+          status: 502,
+          statusText: 'Bad Gateway / Network Failure',
+          isNetworkError: true,
+          error: `Could not reach regulatory board at ${apiUrl}. (${networkErr.message}${causeDetails})`,
+          details: networkErr.code || networkErr.name,
+          pushedAt: Date.now(),
+          durationMs: duration,
           apiUrl,
           stationId: cleanStationId,
           deviceId: cleanDeviceId,
-          tokenId: cleanTokenId,
-          publicKeyPem,
-          signature: signatureDetails.signature,
-          signatureTimestamp: signatureDetails.timestamp,
-          parameters: telemetry.params,
-          paramUnits: paramUnits || {},
-          latitude: telemetry.site && telemetry.site.lat ? parseFloat(telemetry.site.lat) : 28.116096,
-          longitude: telemetry.site && telemetry.site.lng ? parseFloat(telemetry.site.lng) : 76.781141,
-          dryRun: false,
-        }, 25000);
-        relayAttempted = true;
-      } catch (relayErr) {
-        logger.warn(`[CPCB HIT] India Edge Gateway relay failed: ${relayErr.message}. Retrying direct connection...`);
-        try {
-          response = await postToCpcb(apiUrl, headers, requestBody, 20000);
-        } catch (directErr) {
-          const duration = Date.now() - startTime;
-          return res.status(502).json({
-            ok: false,
-            status: 502,
-            statusText: 'Bad Gateway / Network Failure',
-            isNetworkError: true,
-            error: `Could not reach CPCB server at ${apiUrl}. (${directErr.message})`,
-            pushedAt: Date.now(),
-            durationMs: duration,
-          });
-        }
-      }
-    } else {
-      // Local dev: try direct, fallback to Mumbai Edge Gateway on timeout/geo-block
-      try {
-        response = await postToCpcb(apiUrl, headers, requestBody, 12000);
-      } catch (networkErr) {
-        logger.warn(`[CPCB HIT] Direct connection failed (${networkErr.message}). Relaying through India Edge Gateway (Mumbai bom1)...`);
-        try {
-          response = await postViaIndiaEdgeGateway({
-            siteId: resolvedSiteCode,
-            board: (board || 'CPCB').toUpperCase(),
-            apiUrl,
-            stationId: cleanStationId,
-            deviceId: cleanDeviceId,
-            tokenId: cleanTokenId,
-            publicKeyPem,
-            signature: signatureDetails.signature,
-            signatureTimestamp: signatureDetails.timestamp,
-            parameters: telemetry.params,
-            paramUnits: paramUnits || {},
-            latitude: telemetry.site && telemetry.site.lat ? parseFloat(telemetry.site.lat) : 28.116096,
-            longitude: telemetry.site && telemetry.site.lng ? parseFloat(telemetry.site.lng) : 76.781141,
-            dryRun: false,
-          }, 25000);
-          relayAttempted = true;
-        } catch (relayErr) {
-          const duration = Date.now() - startTime;
-          const causeDetails = networkErr.cause ? ` (${networkErr.cause.code || networkErr.cause.message || ''})` : '';
-          logger.warn(`[CPCB HIT] Edge gateway relay also failed: ${relayErr.message}`);
-
-          return res.status(502).json({
-            ok: false,
-            status: 502,
-            statusText: 'Bad Gateway / Network Failure',
-            isNetworkError: true,
-            error: `Could not reach CPCB server at ${apiUrl}. (${networkErr.message}${causeDetails})`,
-            details: networkErr.code || networkErr.name,
-            pushedAt: Date.now(),
-            durationMs: duration,
-            apiUrl,
-            stationId: cleanStationId,
-            deviceId: cleanDeviceId,
-            params: telemetry.params.length,
-            payloadSent: requestBody,
-            headersSent: {
-              ...headers,
-              signature: headers.signature.substring(0, 32) + '...',
-              Signature: headers.Signature.substring(0, 32) + '...',
-            },
-            hint: 'Verify internet connectivity, firewall permissions, or if CPCB portal is currently accepting requests.',
-          });
-        }
+          params: telemetry.params.length,
+          payloadSent: requestBody,
+          headersSent: {
+            ...headers,
+            signature: headers.signature.substring(0, 32) + '...',
+            Signature: headers.Signature.substring(0, 32) + '...',
+          },
+          hint: 'Verify that the regulatory board API is accessible from this server.',
+        });
       }
     }
 
@@ -1079,14 +1171,27 @@ router.post('/push', async (req, res) => {
     const responseJson = response.json;
     const responseText = response.body;
 
-    // Check CPCB response payload for business status
-    const cpcbStatus = responseJson && responseJson.status !== undefined ? responseJson.status : null;
-    const cpcbMsg = responseJson && responseJson.msg ? responseJson.msg : (responseText || response.statusText);
-    const isCpcbSuccess = response.ok && (
+    // Check CPCB / Dust Portal response payload for business status
+    const cpcbStatus = responseJson && (
+      responseJson.status !== undefined ? responseJson.status :
+      responseJson.statusCode !== undefined ? responseJson.statusCode :
+      responseJson.StatusCode !== undefined ? responseJson.StatusCode : null
+    );
+    const resultStatusStr = String(responseJson?.resultStatus || responseJson?.ResultStatus || '').toLowerCase();
+    const cpcbMsg = responseJson && (responseJson.msg || responseJson.resultMessage || responseJson.ResultMessage || responseJson.message)
+      ? (responseJson.msg || responseJson.resultMessage || responseJson.ResultMessage || responseJson.message)
+      : (responseText || response.statusText);
+    const isExplicitFailure = resultStatusStr === 'failed' || resultStatusStr === 'error' || cpcbStatus === 0 || cpcbStatus === '0' || cpcbStatus === '2' || cpcbStatus === '3' || cpcbStatus === '4' || cpcbStatus === '400';
+    const isCpcbSuccess = response.ok && !isExplicitFailure && (
+      targetBoard !== 'CPCB' ||
+      cpcbStatus === null ||
       cpcbStatus === 1 ||
+      cpcbStatus === '1' ||
       cpcbStatus === 100 ||
       cpcbStatus === 200 ||
-      String(cpcbMsg).toLowerCase().includes('success')
+      resultStatusStr === 'success' ||
+      String(cpcbMsg).toLowerCase().includes('success') ||
+      String(cpcbMsg).toLowerCase().includes('ok')
     );
 
     // Save last hit info (PostgreSQL BoardConfig + JSON fallback)

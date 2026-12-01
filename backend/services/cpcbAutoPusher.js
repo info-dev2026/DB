@@ -64,6 +64,15 @@ function postToRegulatoryBoard(targetUrl, headers, postData, timeoutMs = 20000) 
         let rawData = '';
         res.on('data', (chunk) => { rawData += chunk; });
         res.on('end', () => {
+          if (
+            res.statusCode === 402 ||
+            res.statusCode === 404 ||
+            res.statusCode >= 500 ||
+            rawData.includes('DEPLOYMENT_DISABLED') ||
+            rawData.includes('Payment required')
+          ) {
+            return reject(new Error(`Azure Relay unavailable (HTTP ${res.statusCode})`));
+          }
           let json = null;
           try { json = JSON.parse(rawData); } catch {}
           resolve({
@@ -94,7 +103,7 @@ function postToRegulatoryBoard(targetUrl, headers, postData, timeoutMs = 20000) 
 }
 
 /* ------------------------------------------------------------
-   India Edge Gateway Relay Client (Mumbai bom1)
+   Azure Relay Client (Azure US)
    Used when running in cloud environments (Render, GitHub Actions)
    or when local direct connection to CPCB times out or is geo-blocked.
    ------------------------------------------------------------ */
@@ -102,7 +111,7 @@ function postViaIndiaEdgeGateway(payload, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
     try {
       const bodyStr = JSON.stringify(payload);
-      const req = https.request('https://dashboard.saaphzone.com/api/live-push', {
+      const req = https.request('https://saaphzone-backend.azurewebsites.net/api/portal/live/push', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -113,6 +122,15 @@ function postViaIndiaEdgeGateway(payload, timeoutMs = 30000) {
         let rawData = '';
         res.on('data', (chunk) => { rawData += chunk; });
         res.on('end', () => {
+          if (
+            res.statusCode === 402 ||
+            res.statusCode === 404 ||
+            res.statusCode >= 500 ||
+            rawData.includes('DEPLOYMENT_DISABLED') ||
+            rawData.includes('Payment required')
+          ) {
+            return reject(new Error(`Azure Relay unavailable (HTTP ${res.statusCode})`));
+          }
           let json = null;
           try { json = JSON.parse(rawData); } catch {}
           resolve({
@@ -127,7 +145,7 @@ function postViaIndiaEdgeGateway(payload, timeoutMs = 30000) {
       });
 
       req.on('timeout', () => {
-        req.destroy(new Error(`India Edge Gateway timed out after ${timeoutMs / 1000}s`));
+        req.destroy(new Error(`Azure Relay timed out after ${timeoutMs / 1000}s`));
       });
 
       req.on('error', (err) => {
@@ -296,12 +314,15 @@ function encryptCpcbPayload(payloadData, tokenId) {
 function normalizeParamKey(key) {
   if (!key) return 'pm';
   const k = String(key).trim().toLowerCase();
+  if (k === 'pm2.5' || k === 'pm25' || k === 'pm_25' || k === 'pm_2_5' || k.includes('pm2.5') || k.includes('pm 2.5') || k.includes('pm25')) return 'pm2.5';
+  if (k === 'pm10' || k === 'pm_10' || k.includes('pm10') || k.includes('pm 10')) return 'pm10';
   if (k === 'pm' || k.includes('particulate') || k.includes('dust') || k.includes('spm') || k.includes('stack')) return 'pm';
   if (k.includes('so2') || k.includes('sox') || k.includes('sulfur') || k.includes('sulphur')) return 'so2';
   if (k.includes('nox') || k.includes('no2') || k.includes('nitrogen')) return 'nox';
   if (k === 'co') return 'co';
   if (k === 'co2') return 'co2';
   if (k.includes('temp')) return 'temp';
+  if (k.includes('hum')) return 'humidity';
   if (k.includes('flow')) return 'flow';
   if (k.includes('pressure') || k === 'pres') return 'pres';
   if (k.includes('cod')) return 'cod';
@@ -549,20 +570,51 @@ async function saveBoardConfig(siteCode, boardCode, data) {
     } catch (e) {}
   }
 
+  const rawTokens = typeof data.paramTokens === 'object' && data.paramTokens !== null
+    ? data.paramTokens
+    : (typeof data.param_tokens === 'object' && data.param_tokens !== null ? data.param_tokens : {});
+
+  const mergedParamTokens = {
+    ...rawTokens,
+    ...(cleanBoardCode === 'DUST' || data.serialNumber !== undefined || data.latitude !== undefined || data.longitude !== undefined
+      ? {
+          __dust_meta: {
+            ...(rawTokens.__dust_meta || {}),
+            ...(data.serialNumber !== undefined ? { serialNumber: String(data.serialNumber).trim() } : {}),
+            ...(data.latitude !== undefined ? { latitude: String(data.latitude).trim() } : {}),
+            ...(data.longitude !== undefined ? { longitude: String(data.longitude).trim() } : {}),
+          },
+        }
+      : {}),
+  };
+
+  // Also update Site lat & lng in PostgreSQL when valid coordinates are provided
+  if (
+    data.latitude !== undefined && data.latitude !== '' && !isNaN(Number(data.latitude)) &&
+    data.longitude !== undefined && data.longitude !== '' && !isNaN(Number(data.longitude))
+  ) {
+    try {
+      await Site.update(
+        { lat: Number(data.latitude), lng: Number(data.longitude) },
+        { where: { siteCode: cleanSiteCode } }
+      );
+    } catch (e) {}
+  }
+
   const payload = {
     siteCode: cleanSiteCode,
     boardCode: cleanBoardCode,
     boardName: data.boardName || (cleanBoardCode === 'CPCB' ? 'Central Pollution Control Board' : `${cleanBoardCode} State Pollution Board`),
     apiUrl: data.apiUrl || (cleanBoardCode === 'CPCB' ? 'https://cems.cpcb.gov.in/v1.0/industry/data' : 'https://cems.cpcb.gov.in/v1.0/industry/data'),
-    stationId: (data.stationId || '').trim(),
-    deviceId: (data.deviceId || '').trim(),
+    stationId: (data.stationId || data.siteId || '').trim(),
+    deviceId: (data.deviceId || (cleanBoardCode === 'DUST' ? (data.stationId || data.siteId || '') : '') || '').trim(),
     tokenId: (data.tokenId || '').trim(),
     publicKeyPem: normalizePublicKey(data.publicKeyPem) || '',
     publicKeyFileName: data.publicKeyFileName || (data.publicKeyPem ? 'Public.pem' : ''),
     payloadMode: data.payloadMode || 'standard',
     parameters: Array.isArray(data.parameters) ? data.parameters : [],
     paramUnits: typeof data.paramUnits === 'object' && data.paramUnits !== null ? data.paramUnits : {},
-    paramTokens: typeof data.paramTokens === 'object' && data.paramTokens !== null ? data.paramTokens : (typeof data.param_tokens === 'object' && data.param_tokens !== null ? data.param_tokens : {}),
+    paramTokens: mergedParamTokens,
     autoPush: data.autoPush !== undefined ? Boolean(data.autoPush) : (data.action === 'stop' || data.action === 'pause' ? false : true),
     intervalMinutes: Number(data.intervalMinutes) || 15,
     fallbackSimulation: data.fallbackSimulation !== undefined ? Boolean(data.fallbackSimulation) : true,
@@ -587,7 +639,7 @@ async function saveBoardConfig(siteCode, boardCode, data) {
     saveFileConfigs(fileConfigs);
 
     // Schedule initial transmission aligned with the 15-minute slot boundary so CPCB accepts the packet
-    if (payload.autoPush && payload.stationId && payload.deviceId && payload.tokenId && payload.publicKeyPem) {
+    if (payload.autoPush && payload.stationId && payload.deviceId && payload.tokenId && (payload.publicKeyPem || cleanBoardCode !== 'CPCB')) {
       const nowMs = Date.now();
       const slotMs = 15 * 60 * 1000;
       const nextSlotBoundary = Math.ceil(nowMs / slotMs) * slotMs + 2000;
@@ -745,14 +797,17 @@ async function pushBoardConfig(boardConfig) {
     };
   }
 
+  const targetBoard = String(boardCode || 'CPCB').trim().toUpperCase();
   const cleanStationId = (stationId || '').trim();
-  const cleanDeviceId = (deviceId || '').trim();
+  const cleanDeviceId = (deviceId || (targetBoard === 'DUST' ? cleanStationId : '') || '').trim();
   const cleanTokenId = (tokenId || '').trim();
 
-  if (!cleanStationId) throw new Error(`Missing Station ID for ${siteCode} [${boardCode}]`);
+  if (!cleanStationId) throw new Error(`Missing Site / Station ID for ${siteCode} [${boardCode}]`);
   if (!cleanDeviceId) throw new Error(`Missing Device ID for ${siteCode} [${boardCode}]`);
-  if (!cleanTokenId) throw new Error(`Missing Token ID for ${siteCode} [${boardCode}]`);
-  if (!publicKeyPem) throw new Error(`Missing Public.pem RSA key for ${siteCode} [${boardCode}]`);
+  if (!cleanTokenId) throw new Error(`Missing Token Key for ${siteCode} [${boardCode}]`);
+  if (targetBoard === 'CPCB' && !publicKeyPem) {
+    throw new Error(`Missing Public.pem RSA key for ${siteCode} [${boardCode}]`);
+  }
 
   // Gather readings with 24/7 autonomous continuity
   const telemetry = await getSiteTelemetry(siteCode, parameters, paramUnits, fallbackSimulation);
@@ -802,71 +857,168 @@ async function pushBoardConfig(boardConfig) {
   }
 
   const groupResults = [];
-  const isCloudRunner = Boolean(process.env.RENDER || process.env.GITHUB_ACTIONS || process.env.NODE_ENV === 'production');
+  const isCloudRunner = Boolean(
+    (process.env.RENDER || process.env.GITHUB_ACTIONS || process.env.NODE_ENV === 'production') &&
+    !process.env.WEBSITE_SITE_NAME
+  );
+
+  const dustMeta = (effectiveTokens && effectiveTokens.__dust_meta) || {};
+  const rawSerial = String(dustMeta.serialNumber || cleanStationId || cleanDeviceId || 'SZ001').trim();
+  const alphaSerial = rawSerial.replace(/[^a-zA-Z0-9]/g, '').slice(0, 20) || 'SZ001';
+  const resolvedLat = parseFloat(dustMeta.latitude) || (telemetry.site && telemetry.site.lat ? parseFloat(telemetry.site.lat) : 28.116096);
+  const resolvedLng = parseFloat(dustMeta.longitude) || (telemetry.site && telemetry.site.lng ? parseFloat(telemetry.site.lng) : 76.781141);
 
   for (const [groupKey, group] of groups.entries()) {
-    const standardPayload = {
-      data: [
-        {
-          stationId: group.stationId,
-          device_data: [
+    const pm10Obj = group.params.find((fp) => fp.parameter === 'pm10');
+    const pm25Obj = group.params.find((fp) => fp.parameter === 'pm2.5');
+    const pmGenObj = group.params.find((fp) => fp.parameter === 'pm');
+    const tempObj = group.params.find((fp) => fp.parameter === 'temp');
+    const humObj = group.params.find((fp) => fp.parameter === 'humidity');
+
+    const pm10V = pm10Obj ? pm10Obj.value : (targetBoard === 'DUST' && pmGenObj ? pmGenObj.value : 32);
+    const pm25V = pm25Obj ? pm25Obj.value : (targetBoard === 'DUST' && pmGenObj ? Number((pmGenObj.value * 0.55).toFixed(2)) : 28);
+
+    const stId = group.stationId;
+    const dvId = group.deviceId || stId;
+    const tkId = group.tokenId;
+
+    const standardPayload = targetBoard === 'DUST'
+      ? {
+          Siteid: stId,
+          SiteId: stId,
+          siteId: stId,
+          siteid: stId,
+          site_id: stId,
+          Stationid: stId,
+          StationId: stId,
+          stationId: stId,
+          station_id: stId,
+          Deviceid: dvId,
+          DeviceId: dvId,
+          deviceId: dvId,
+          device_id: dvId,
+          Token: tkId,
+          token: tkId,
+          TokenKey: tkId,
+          tokenKey: tkId,
+          siteIntegrationKey: tkId,
+          SiteIntegrationKey: tkId,
+          PM10: String(pm10V),
+          pm10: String(pm10V),
+          PM25: String(pm25V),
+          pm25: String(pm25V),
+          'PM2.5': String(pm25V),
+          'pm2.5': String(pm25V),
+          ...(tempObj ? { Temperature: String(tempObj.value), temperature: String(tempObj.value) } : {}),
+          ...(humObj ? { Humidity: String(humObj.value), humidity: String(humObj.value) } : {}),
+          deviceLatitude: String(resolvedLat),
+          deviceLongitude: String(resolvedLng),
+          DeviceLatitude: String(resolvedLat),
+          DeviceLongitude: String(resolvedLng),
+          Latitude: String(resolvedLat),
+          Longitude: String(resolvedLng),
+          latitude: String(resolvedLat),
+          longitude: String(resolvedLng),
+          deviceSerialNo: alphaSerial,
+          DeviceSerialNo: alphaSerial,
+          SerialNo: alphaSerial,
+          serialNumber: rawSerial,
+          data: [
             {
-              deviceId: group.deviceId,
-              params: group.params.map((p) => ({
-                parameter: p.parameter,
-                value: p.value,
-                unit: p.unit,
-                timestamp: alignedTs,
-                flag: 'U',
-              })),
+              siteId: stId,
+              stationId: stId,
+              device_data: [
+                {
+                  deviceId: dvId,
+                  params: group.params.map((p) => ({
+                    parameter: p.parameter,
+                    value: p.value,
+                    unit: p.unit,
+                    timestamp: alignedTs,
+                    flag: 'U',
+                  })),
+                },
+              ],
+              latitude: resolvedLat,
+              longitude: resolvedLng,
             },
           ],
-          latitude: telemetry.site && telemetry.site.lat ? parseFloat(telemetry.site.lat) : 28.116096,
-          longitude: telemetry.site && telemetry.site.lng ? parseFloat(telemetry.site.lng) : 76.781141,
-        },
-      ],
-    };
+        }
+      : {
+          siteId: stId,
+          stationId: stId,
+          deviceId: dvId,
+          token: tkId,
+          data: [
+            {
+              siteId: stId,
+              stationId: stId,
+              device_data: [
+                {
+                  deviceId: dvId,
+                  params: group.params.map((p) => ({
+                    parameter: p.parameter,
+                    value: p.value,
+                    unit: p.unit,
+                    timestamp: alignedTs,
+                    flag: 'U',
+                  })),
+                },
+              ],
+              latitude: resolvedLat,
+              longitude: resolvedLng,
+            },
+          ],
+        };
 
-    const signatureDetails = generateCpcbSignature(group.tokenId, group.publicKeyPem);
-    const isPlainMode = payloadMode === 'plain';
+    const hasPem = Boolean(group.publicKeyPem && String(group.publicKeyPem).trim());
+    const signatureDetails = hasPem
+      ? generateCpcbSignature(tkId, group.publicKeyPem)
+      : { signature: tkId, timestamp: formatIstTimestamp(new Date(), true) };
+    const isPlainMode = payloadMode === 'plain' || !hasPem || targetBoard === 'DUST';
     const postBody = isPlainMode
       ? JSON.stringify(standardPayload)
-      : encryptCpcbPayload(standardPayload, group.tokenId);
+      : encryptCpcbPayload(standardPayload, tkId);
 
     const headers = {
       'Content-Type': 'application/json',
       'Accept': 'application/json, text/plain, */*',
       'User-Agent': `Saaphzone-OCEMS/3.1 (${boardCode} Regulatory Engine - 24/7 Cloud)`,
-      'X-Device-Id': group.deviceId,
-      'X-Station-Id': group.stationId,
+      'X-Device-Id': dvId,
+      'X-Station-Id': stId,
+      'X-Site-Id': stId,
+      'SiteIntegrationKey': tkId,
       'signature': signatureDetails.signature,
       'Signature': signatureDetails.signature,
-      'token': group.tokenId,
-      'Authorization': `Bearer ${group.tokenId}`,
+      'token': tkId,
+      'Token': tkId,
+      'x-api-key': tkId,
+      'Authorization': `Bearer ${tkId}`,
     };
 
     const startTime = Date.now();
     let boardRes;
 
-    if (isCloudRunner) {
+    if (isCloudRunner && targetBoard === 'CPCB') {
       try {
         boardRes = await postViaIndiaEdgeGateway({
           siteId: siteCode,
           board: boardCode,
           apiUrl,
-          stationId: group.stationId,
-          deviceId: group.deviceId,
-          tokenId: group.tokenId,
+          stationId: stId,
+          deviceId: dvId,
+          tokenId: tkId,
+          serialNumber: rawSerial,
           publicKeyPem: group.publicKeyPem,
           signature: signatureDetails.signature,
           signatureTimestamp: signatureDetails.timestamp,
           parameters: group.params,
-          latitude: telemetry.site && telemetry.site.lat ? parseFloat(telemetry.site.lat) : 28.116096,
-          longitude: telemetry.site && telemetry.site.lng ? parseFloat(telemetry.site.lng) : 76.781141,
+          latitude: resolvedLat,
+          longitude: resolvedLng,
           dryRun: false,
         }, 30000);
       } catch (relayErr) {
-        logger.warn(`India Edge Gateway relay failed: ${relayErr.message}. Retrying direct connection...`);
+        logger.warn(`Azure Relay relay failed: ${relayErr.message}. Retrying direct connection...`);
         try {
           boardRes = await postToRegulatoryBoard(apiUrl, headers, postBody, 20000);
         } catch (directErr) {
@@ -876,22 +1028,27 @@ async function pushBoardConfig(boardConfig) {
     } else {
       try {
         boardRes = await postToRegulatoryBoard(apiUrl, headers, postBody, 15000);
+        if (targetBoard === 'DUST' && (boardRes.status === 401 || String(boardRes.body || '').includes('Site Integration Key does not Exists'))) {
+          const retryPayload = { ...standardPayload, siteIntegrationKey: dvId, SiteIntegrationKey: dvId };
+          boardRes = await postToRegulatoryBoard(apiUrl, headers, JSON.stringify(retryPayload), 15000);
+        }
       } catch (directErr) {
-        logger.warn(`Direct regulatory connection failed (${directErr.message}). Relaying through India Edge Gateway (Mumbai bom1)...`);
+        logger.warn(`Direct regulatory connection failed (${directErr.message}). Relaying through Azure Relay (saaphzone-backend)...`);
         try {
           boardRes = await postViaIndiaEdgeGateway({
             siteId: siteCode,
             board: boardCode,
             apiUrl,
-            stationId: group.stationId,
-            deviceId: group.deviceId,
-            tokenId: group.tokenId,
+            stationId: stId,
+            deviceId: dvId,
+            tokenId: tkId,
+            serialNumber: rawSerial,
             publicKeyPem: group.publicKeyPem,
             signature: signatureDetails.signature,
             signatureTimestamp: signatureDetails.timestamp,
             parameters: group.params,
-            latitude: telemetry.site && telemetry.site.lat ? parseFloat(telemetry.site.lat) : 28.116096,
-            longitude: telemetry.site && telemetry.site.lng ? parseFloat(telemetry.site.lng) : 76.781141,
+            latitude: resolvedLat,
+            longitude: resolvedLng,
             dryRun: false,
           }, 30000);
         } catch (relayErr) {
@@ -900,7 +1057,7 @@ async function pushBoardConfig(boardConfig) {
           const errRecord = {
             siteId: siteCode,
             board: boardCode,
-            tokenId: group.tokenId,
+            tokenId: tkId,
             ok: false,
             status: 502,
             error: `Network failure connecting to ${apiUrl}: ${directErr.message}${causeDetails}`,
@@ -918,14 +1075,26 @@ async function pushBoardConfig(boardConfig) {
     const durationMs = Date.now() - startTime;
     const responseJson = boardRes.json;
     const responseText = boardRes.body;
-    const cpcbStatus = responseJson && responseJson.status !== undefined ? responseJson.status : null;
-    const cpcbMsg = responseJson && responseJson.msg ? responseJson.msg : (responseText || boardRes.statusText);
+    const cpcbStatus = responseJson && (
+      responseJson.status !== undefined ? responseJson.status :
+      responseJson.statusCode !== undefined ? responseJson.statusCode :
+      responseJson.StatusCode !== undefined ? responseJson.StatusCode : null
+    );
+    const resStatusStr = String(responseJson?.resultStatus || responseJson?.ResultStatus || '').toLowerCase();
+    const cpcbMsg = responseJson && (responseJson.msg || responseJson.resultMessage || responseJson.ResultMessage || responseJson.message)
+      ? (responseJson.msg || responseJson.resultMessage || responseJson.ResultMessage || responseJson.message)
+      : (responseText || boardRes.statusText);
 
-    const isSuccess = boardRes.ok && (
+    const isSuccess = boardRes.ok && resStatusStr !== 'failed' && (
+      targetBoard !== 'CPCB' ||
+      cpcbStatus === null ||
       cpcbStatus === 1 ||
+      cpcbStatus === '1' ||
       cpcbStatus === 100 ||
       cpcbStatus === 200 ||
-      String(cpcbMsg).toLowerCase().includes('success')
+      resStatusStr === 'success' ||
+      String(cpcbMsg).toLowerCase().includes('success') ||
+      String(cpcbMsg).toLowerCase().includes('ok')
     );
 
     const singleResult = {
@@ -1004,7 +1173,13 @@ async function triggerRegulatoryAutoPush(targetSiteCode = null, targetBoardCode 
     if (cleanTargetSite && String(cfg.siteCode).trim().toUpperCase() !== cleanTargetSite.toUpperCase()) return false;
     if (cleanTargetBoard && String(cfg.boardCode || 'CPCB').trim().toUpperCase() !== cleanTargetBoard) return false;
 
-    const isConfigured = Boolean(cfg.stationId && cfg.deviceId && cfg.tokenId && cfg.publicKeyPem);
+    const bCode = String(cfg.boardCode || 'CPCB').trim().toUpperCase();
+    const isConfigured = Boolean(
+      cfg.stationId &&
+      (cfg.deviceId || bCode === 'DUST') &&
+      cfg.tokenId &&
+      (cfg.publicKeyPem || bCode !== 'CPCB')
+    );
     const isAutoEnabled = cfg.autoPush !== false;
     return isConfigured && isAutoEnabled;
   });

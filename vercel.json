@@ -19,6 +19,15 @@
       ]
     },
     {
+      "source": "/(favicon.*|.*icon.*|logo.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/(.*)\\.(png|jpg|jpeg|gif|svg|ico|webp|woff|woff2|ttf|eot)",
       "headers": [
         {
@@ -113,7 +122,7 @@
     },
     {
       "source": "/api/(.*)",
-      "destination": "https://saaphzone-backend.onrender.com/api/$1"
+      "destination": "https://saaphzone-backend.azurewebsites.net/api/$1"
     },
     {
       "source": "/(.*)",

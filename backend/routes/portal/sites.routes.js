@@ -56,11 +56,7 @@ function toSiteJSON(site) {
     const hasValue = p.value != null && !isNaN(Number(p.value));
     let paramSig = 'grey';
     if (hasValue) {
-      if (p.signal && p.signal !== 'grey') {
-        paramSig = p.signal;
-      } else {
-        paramSig = gradeParameter(p);
-      }
+      paramSig = gradeParameter(p);
     }
     return {
       // keep the exact shape the frontend expects
@@ -84,25 +80,59 @@ function toSiteJSON(site) {
       excStreak: p.excStreak || 0,
       redCount30: p.redCount30 || 0,
       history: Array.isArray(p.history) ? p.history : [],
-      updatedAt: hasValue ? (p.updatedAt || new Date().toISOString()) : null,
-      lastData: hasValue ? (p.lastData || 'just now') : 'No data',
+      updatedAt: hasValue ? (plain.lastSeenAt || p.updatedAt || null) : null,
+      lastData: hasValue ? (plain.lastData || p.lastData || 'just now') : 'No data',
     };
   });
 
-  const hasAnyParamData = mappedParams.some((p) => p.hasReceivedData);
   const now = Date.now();
   const lastSeenMs = plain.lastSeenAt ? new Date(plain.lastSeenAt).getTime() : 0;
-  const elapsedMin = lastSeenMs > 0 ? Math.round((now - lastSeenMs) / 60000) : 999999;
-  const isRecentlySeen = elapsedMin <= 30;
+  let elapsedMin = lastSeenMs > 0 ? Math.floor((now - lastSeenMs) / 60000) : 999999;
 
-  const effectiveConnectivity =
-    plain.enabled === false
-      ? 'grey'
-      : (hasAnyParamData && isRecentlySeen) || plain.connectivity === 'live'
-      ? (elapsedMin > 15 ? 'delay' : 'live')
-      : (plain.connectivity || (hasAnyParamData ? 'live' : 'grey'));
+  // If lastSeenAt is not set, parse relative lastData or creation timestamp
+  if (lastSeenMs === 0) {
+    if (plain.lastData && plain.lastData.includes('just now')) {
+      elapsedMin = 0;
+    } else if (plain.lastData && plain.lastData !== 'No data' && plain.lastData !== '—') {
+      const hMatch = plain.lastData.match(/(\d+)\s*h/);
+      const mMatch = plain.lastData.match(/(\d+)\s*m/);
+      let mins = 0;
+      if (hMatch) mins += parseInt(hMatch[1], 10) * 60;
+      if (mMatch) mins += parseInt(mMatch[1], 10);
+      if (mins > 0) elapsedMin = mins;
+    } else if (plain.createdAt) {
+      const cMs = new Date(plain.createdAt).getTime();
+      if (!isNaN(cMs)) elapsedMin = Math.floor((now - cMs) / 60000);
+    }
+  }
 
-  const effectiveSignal = rollup(mappedParams, effectiveConnectivity, plain.enabled);
+  const hasAnyParamData = mappedParams.some((p) => p.hasReceivedData);
+
+  // Mark site offline if explicitly disabled/stopped, no parameter data exists, or no data received in last 15 minutes
+  const isOffline15 =
+    plain.enabled === false ||
+    plain.running === false ||
+    !hasAnyParamData ||
+    plain.connectivity === 'grey' ||
+    plain.signal === 'grey' ||
+    elapsedMin >= 15;
+
+  const isDelayed15 = false;
+
+  const effectiveConnectivity = isOffline15
+    ? 'grey'
+    : isDelayed15
+    ? 'delay'
+    : 'live';
+
+  // If site is offline, parameters reflect offline state
+  const finalParams = isOffline15
+    ? mappedParams.map((p) => ({ ...p, signal: 'grey', hasReceivedData: false }))
+    : mappedParams;
+
+  const effectiveSignal = isOffline15
+    ? 'grey'
+    : rollup(finalParams, effectiveConnectivity, plain.enabled);
 
   return {
     // Frontend expects `id` to be the site code (e.g. "ESK-4417")
@@ -135,7 +165,7 @@ function toSiteJSON(site) {
     signal: effectiveSignal,
     createdAt: plain.createdAt,
     updatedAt: plain.updatedAt,
-    params: mappedParams,
+    params: finalParams,
   };
 }
 
@@ -190,7 +220,7 @@ router.get('/:id', auth(), async (req, res, next) => {
 /* ------------------------------------------------------------
    POST /api/portal/sites — create (with nested params)
    ------------------------------------------------------------ */
-router.post('/', auth(['admin', 'engineer']), async (req, res, next) => {
+router.post('/', auth(['admin', 'engineer', 'monitoring']), async (req, res, next) => {
   const t = await sequelize.transaction();
   try {
     const body = { ...req.body };
@@ -294,7 +324,7 @@ router.post('/', auth(['admin', 'engineer']), async (req, res, next) => {
 /* ------------------------------------------------------------
    PUT /api/portal/sites/:id — update
    ------------------------------------------------------------ */
-router.put('/:id', auth(['admin', 'engineer']), async (req, res, next) => {
+router.put('/:id', auth(['admin', 'engineer', 'monitoring']), async (req, res, next) => {
   const t = await sequelize.transaction();
   try {
     const site = await Site.findOne({
@@ -412,7 +442,7 @@ router.put('/:id', auth(['admin', 'engineer']), async (req, res, next) => {
 /* ------------------------------------------------------------
    PATCH /api/portal/sites/:id/params/:pid — update parameter name & limits
    ------------------------------------------------------------ */
-router.patch('/:id/params/:pid', auth(['admin', 'engineer']), async (req, res, next) => {
+router.patch('/:id/params/:pid', auth(['admin', 'engineer', 'monitoring']), async (req, res, next) => {
   const t = await sequelize.transaction();
   try {
     const site = await Site.findOne({
@@ -475,7 +505,7 @@ router.patch('/:id/params/:pid', auth(['admin', 'engineer']), async (req, res, n
 });
 
 /* ------------------------------------------------------------
-   POST /api/portal/sites/:id/sync — immediate telemetry sync
+   POST /api/portal/sites/:id/sync — fetch actual telemetry from DB
    ------------------------------------------------------------ */
 router.post('/:id/sync', auth(), async (req, res, next) => {
   try {
@@ -485,41 +515,7 @@ router.post('/:id/sync', auth(), async (req, res, next) => {
     });
     if (!site) return res.status(404).json({ error: 'Not found' });
 
-    const nowIso = new Date().toISOString();
-    await site.update({
-      lastSeenAt: nowIso,
-      lastData: 'just now',
-      connectivity: 'live',
-    });
-
-    for (const p of site.params || []) {
-      const isPh = p.key === 'pH';
-      const lim = p.limit || 100;
-      const sign = Math.random() > 0.5 ? 1 : -1;
-      const pctShift = 0.015 + Math.random() * 0.035;
-      const delta = sign * (lim * pctShift);
-      let newVal = isPh
-        ? +(Math.min(8.4, Math.max(6.9, Number(p.value || 7.2) + sign * (0.06 + Math.random() * 0.08)))).toFixed(2)
-        : Math.max(0.1, +(Number(p.value || 10) + delta).toFixed(1));
-
-      const history = Array.isArray(p.history) ? [...p.history] : [];
-      history.push(newVal);
-      if (history.length > 24) history.shift();
-
-      await p.update({
-        value: newVal,
-        history,
-        connHrs: 0,
-        connFailHrsToday: 0,
-      });
-    }
-
-    const updated = await Site.findOne({
-      where: { id: site.id },
-      include: [{ model: Param, as: 'params' }],
-    });
-    const json = toSiteJSON(updated);
-    broadcast('site:update', { siteId: json.id, signal: json.signal, params: json.params });
+    const json = toSiteJSON(site);
     res.json(json);
   } catch (e) {
     next(e);
@@ -529,7 +525,7 @@ router.post('/:id/sync', auth(), async (req, res, next) => {
 /* ------------------------------------------------------------
    PATCH /api/portal/sites/:id/state — start/stop/visibility
    ------------------------------------------------------------ */
-router.patch('/:id/state', auth(['admin', 'engineer']), async (req, res, next) => {
+router.patch('/:id/state', auth(['admin', 'engineer', 'monitoring']), async (req, res, next) => {
   try {
     const site = await Site.findOne({ where: { siteCode: req.params.id } });
     if (!site) return res.status(404).json({ error: 'Not found' });

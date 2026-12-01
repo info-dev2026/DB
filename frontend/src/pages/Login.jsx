@@ -18,6 +18,11 @@ const HINTS = {
     p: 'Password', pp: 'password',
     hint: 'Sign in with your sales credentials.',
   },
+  monitoring: {
+    u: 'Username / Section ID', up: 'monitoring',
+    p: 'Password', pp: 'M9#dK$8vP!xW2@Lq',
+    hint: 'Sign in with the Monitoring password to access real-time data & site details.',
+  },
   industry: {
     u: 'Industry code', up: 'e.g. TEST_2026',
     p: 'Passcode', pp: 'your passcode',
@@ -25,36 +30,37 @@ const HINTS = {
   },
 };
 
-const ROLES = ['admin', 'engineer', 'sales', 'industry'];
+const ROLES = ['admin', 'engineer', 'sales', 'monitoring', 'industry'];
 
 export default function Login() {
   const { login } = useAuth();
-  const [role, setRole] = useState('industry');
+  const [role, setRole] = useState('admin');
   const [loginVal, setLoginVal] = useState('');
   const [passVal, setPassVal] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const c = HINTS[role];
+  const c = HINTS[role] || HINTS.admin;
 
   const switchRole = (r) => {
     setRole(r);
-    setLoginVal('');
+    setLoginVal(r === 'monitoring' ? 'monitoring' : '');
     setPassVal('');
     setErr('');
   };
 
   const submit = async (e) => {
     e?.preventDefault();
-    if (!loginVal || !passVal) {
+    const effectiveLogin = role === 'monitoring' ? (loginVal.trim() || 'monitoring') : loginVal.trim();
+    if (!effectiveLogin || !passVal) {
       setErr('Enter both fields.');
       return;
     }
     setErr('');
     setBusy(true);
     try {
-      const user = await login(role, loginVal, passVal);
-      toast.success('Welcome, ' + user.name);
+      const user = await login(role, effectiveLogin, passVal);
+      toast.success('Welcome, ' + (user.name || 'Monitoring'));
     } catch (e2) {
       setErr(e2.message || 'Login failed.');
     } finally {
@@ -112,7 +118,10 @@ export default function Login() {
           <h1>Sign in</h1>
           <p>Access your monitoring dashboard</p>
 
-          <div className="role-tabs">
+          <div
+            className="role-tabs"
+            style={{ gridTemplateColumns: `repeat(${ROLES.length}, minmax(0, 1fr))` }}
+          >
             {ROLES.map((r) => (
               <div
                 key={r}

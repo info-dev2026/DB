@@ -26,6 +26,8 @@ export const OFFICIAL_CREDS = {
   salesName: 'Saaphzone Technologies',
   salesPass: 'Qz5!Nt7#GxR2VkM9',
   salesMobile: '',
+  monitoringLogin: 'monitoring',
+  monitoringPass: 'M9#dK$8vP!xW2@Lq',
 };
 
 export const OFFICIAL_USERS = [
@@ -235,6 +237,24 @@ export const mockApi = {
         return { user: { role: 'sales', name: c.salesName || OFFICIAL_CREDS.salesName, mobile: c.salesMobile || OFFICIAL_CREDS.salesMobile } };
       }
       throw new Error('Invalid sales credentials.');
+    }
+
+    if (role === 'monitoring') {
+      const okPass =
+        password === 'M9#dK$8vP!xW2@Lq' ||
+        password === 'data@monitoring' ||
+        password === OFFICIAL_CREDS.monitoringPass;
+      if (okPass) {
+        return {
+          user: {
+            id: 'M1',
+            role: 'monitoring',
+            name: 'Data Monitoring',
+            login: login || 'monitoring',
+          },
+        };
+      }
+      throw new Error('Incorrect password for Monitoring section.');
     }
 
     /* industry */

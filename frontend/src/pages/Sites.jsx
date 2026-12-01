@@ -1,14 +1,15 @@
 import { useState, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
+import toast from 'react-hot-toast';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { RANK, SIG_LABEL, isDataReceiving, formatParamValue } from '../utils/cpcb';
+import { RANK, SIG_LABEL, gradeParameter, isDataReceiving, formatParamValue } from '../utils/cpcb';
 import { fmtDay, timeAgo, fmtConfiguredDate } from '../utils/formatters';
 import Panel from '../components/UI/Panel';
 import Modal from '../components/UI/Modal';
 
 export default function Sites() {
-  const { sites } = useData();
+  const { sites, syncTelemetry } = useData();
   const { session } = useAuth();
   const navigate = useNavigate();
 
@@ -19,6 +20,19 @@ export default function Sites() {
   const [sortKey, setSortKey] = useState('creation_desc'); // Default to creation order (newest first)
   const [viewMode, setViewMode] = useState('table'); // 'stations' | 'table' | 'grid'
   const [locModal, setLocModal] = useState(null);
+  const [syncing, setSyncing] = useState(false);
+
+  const handleSyncData = async () => {
+    setSyncing(true);
+    try {
+      await syncTelemetry();
+      toast.success('Actual telemetry synced from Azure database');
+    } catch {
+      toast.error('Failed to sync data');
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const canRegister = session?.role === 'admin' || session?.role === 'engineer';
 
@@ -75,15 +89,17 @@ export default function Sites() {
   const counts = useMemo(() => {
     const c = { total: sites.length, green: 0, yellow: 0, exceed: 0, offline: 0, totalParams: 0, activeParams: 0 };
     sites.forEach((s) => {
-      if (s.signal === 'green') c.green++;
+      const hasData = Array.isArray(s.params) && s.params.some((p) => p && p.value !== null && p.value !== undefined && p.value !== '' && p.value !== 'NA' && !isNaN(Number(p.value)));
+      const isOff = s.enabled === false || s.running === false || !hasData || s.signal === 'grey' || s.signal === 'delay' || s.connectivity === 'grey' || s.connectivity === 'delay';
+      if (isOff) c.offline++;
       else if (s.signal === 'yellow') c.yellow++;
       else if (['red', 'orange', 'purple'].includes(s.signal)) c.exceed++;
-      else c.offline++;
+      else c.green++;
 
       if (Array.isArray(s.params)) {
         c.totalParams += s.params.length;
         s.params.forEach((p) => {
-          if (p.hasReceivedData || (p.value !== null && p.value !== undefined && p.value !== '' && p.value !== 'NA')) {
+          if (!isOff && (p.hasReceivedData || (p.value !== null && p.value !== undefined && p.value !== '' && p.value !== 'NA'))) {
             c.activeParams++;
           }
         });
@@ -121,7 +137,14 @@ export default function Sites() {
       } else if (statusFilter === 'exceed') {
         result = result.filter((s) => ['red', 'orange', 'purple'].includes(s.signal));
       } else if (statusFilter === 'offline') {
-        result = result.filter((s) => !['green', 'yellow', 'red', 'orange', 'purple'].includes(s.signal));
+        result = result.filter(
+          (s) =>
+            s.signal === 'grey' ||
+            s.signal === 'delay' ||
+            s.connectivity === 'grey' ||
+            s.connectivity === 'delay' ||
+            !['green', 'yellow', 'red', 'orange', 'purple'].includes(s.signal)
+        );
       }
     }
 
@@ -306,6 +329,20 @@ export default function Sites() {
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
             Export CSV
+          </button>
+
+          <button
+            className="btn btn-secondary btn-sm"
+            onClick={handleSyncData}
+            disabled={syncing}
+            title="Fetch actual live responses from Azure database"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <polyline points="23 4 23 10 17 10" />
+              <polyline points="1 20 1 14 7 14" />
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+            </svg>
+            {syncing ? 'Syncing…' : 'Sync Data'}
           </button>
         </div>
       </div>
@@ -740,6 +777,22 @@ export default function Sites() {
                               • {s.category}
                             </span>
                           )}
+                          {(s.signal === 'grey' || s.connectivity === 'grey') && (
+                            <span
+                              style={{
+                                marginLeft: 6,
+                                color: 'var(--st-grey)',
+                                fontWeight: 600,
+                                fontSize: 10,
+                                background: 'rgba(100, 116, 139, 0.12)',
+                                padding: '1px 6px',
+                                borderRadius: 4,
+                              }}
+                              title="Data transmission lapse exceeding 30 minutes"
+                            >
+                              • OFFLINE (&gt;30m lapse)
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -770,7 +823,7 @@ export default function Sites() {
                             {(s.params || []).slice(0, 6).map((p, i) => {
                               const isRec = isDataReceiving(p, s);
                               const valStr = isRec ? `${p.value} ${p.unit}` : 'NA';
-                              const effectiveSig = isRec && (!p.signal || p.signal === 'grey') ? 'green' : (p.signal || 'green');
+                              const effectiveSig = isRec ? gradeParameter(p) : 'grey';
                               return (
                                 <span
                                   key={i}
@@ -871,7 +924,7 @@ export default function Sites() {
                         {(s.params || []).map((p, i) => {
                           const isRec = isDataReceiving(p, s);
                           const valStr = isRec ? `${formatParamValue(p, s)} ${p.unit || ''}` : 'NA';
-                          const effectiveSig = isRec && (!p.signal || p.signal === 'grey') ? 'green' : (p.signal || 'green');
+                          const effectiveSig = isRec ? gradeParameter(p) : 'grey';
                           return (
                             <span
                               key={p.pid || i}

@@ -1,3 +1,4 @@
+# Updated cron activation 2023-11-26
 name: 24/7 Regulatory Pollution Board Auto-Transmission
 
 on:
@@ -46,12 +47,8 @@ jobs:
             node scripts/autonomous-regulatory-cron.js --now
           fi
 
-      - name: Ping Cloud Schedulers (Redundancy Sync)
+      - name: Ping Azure Cloud Scheduler
         run: |
-          # 1. Ping Vercel Serverless Regulatory Cron
-          echo "Pinging Vercel Serverless Function..."
-          curl -s "https://dashboard.saaphzone.com/api/live-push" --max-time 15 || true
-
-          # 2. Ping Render Cloud Backend
-          echo "Pinging Render Backend..."
-          curl -s "https://saaphzone-backend.onrender.com/api/health" --max-time 15 || true
+          echo "Pinging Azure Backend..."
+          curl -s "https://saaphzone-backend.azurewebsites.net/api/health" --max-time 15 || true
+          curl -s -X POST "https://saaphzone-backend.azurewebsites.net/api/portal/live/autopush/trigger" -H "Content-Type: application/json" -d '{}' --max-time 120 || true

@@ -50,6 +50,13 @@ const BOARDS = [
     url: 'https://uppcb.com/',
     isCpcb: false,
   },
+  {
+    code: 'DUST',
+    name: 'Dust Portal',
+    url: '',
+    isCpcb: false,
+    isDust: true,
+  },
 ];
 
 const UNLOCK_KEY = 'sz_live_unlock';
@@ -134,6 +141,9 @@ function emptyCreds() {
     stationId: '',
     deviceId: '',
     tokenId: '',
+    serialNumber: '',        // Dust Portal / Sensor Serial Number
+    latitude: '',            // Dust Portal / Manual Latitude override
+    longitude: '',           // Dust Portal / Manual Longitude override
     publicKeyPem: '',
     publicKeyFileName: '',
     payloadMode: 'standard', // 'standard' (RSA signature header) | 'encrypted'
@@ -160,12 +170,31 @@ function cleanParamTokens(tokens) {
   return cleaned;
 }
 
+function normalizeParamKeys(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const k = typeof item === 'object' && item !== null ? (item.key || item.name || item.pid || '') : String(item || '');
+    const clean = k.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 /* CPCB default measurement units for Live page transmission (respects site originalUnit if provided) */
 function getDefaultUnitForParam(paramKey, originalUnit) {
   if (originalUnit && typeof originalUnit === 'string' && originalUnit.trim()) {
     return originalUnit.trim();
   }
-  const norm = (paramKey || '').toLowerCase();
+  const keyStr = typeof paramKey === 'object' && paramKey !== null ? (paramKey.key || paramKey.name || paramKey.pid || '') : String(paramKey || '');
+  const norm = keyStr.toLowerCase();
+  if (norm === 'pm2.5' || norm === 'pm25' || norm === 'pm10' || norm.includes('pm2') || norm.includes('pm10') || norm.includes('pm 2') || norm.includes('pm 10')) {
+    return 'ug/m³';
+  }
   if (norm === 'pm' || norm === 'p-pm' || norm.includes('pm') || norm.includes('particulate') || norm.includes('dust') || norm.includes('spm') || norm.includes('stack')) {
     return 'mg/m³'; // Standard CPCB default when no site unit is configured
   }
@@ -174,7 +203,90 @@ function getDefaultUnitForParam(paramKey, originalUnit) {
   if (norm === 'ph') return 'pH';
   if (norm === 'flow') return 'm3/hr';
   if (norm === 'temp' || norm === 'temperature') return 'degC';
+  if (norm === 'humidity' || norm === 'rh') return '%';
   return 'mg/m³';
+}
+
+/* Resolves parameter channels from selectedSite.params, preserving PM10 and PM2.5 even when saved under generic PM keys */
+function buildParamDetailsForSite(selectedSite, selectedKeys = [], paramUnits = {}, isDustBoard = false) {
+  const siteParams = Array.isArray(selectedSite?.params) ? selectedSite.params : [];
+  const results = [];
+  const seenKeys = new Set();
+
+  const resolveEffectiveKey = (p, fallbackKey) => {
+    const hint = `${p?.key || ''} ${p?.name || ''} ${p?.pid || ''} ${fallbackKey || ''}`;
+    if (/pm[\s_-]*2\.?5/i.test(hint)) return 'PM2.5';
+    if (/pm[\s_-]*10/i.test(hint)) return 'PM10';
+    return p?.key || fallbackKey || p?.name || 'PM';
+  };
+
+  for (const k of (selectedKeys || [])) {
+    const keyStr = typeof k === 'object' && k !== null ? (k.key || k.name || k.pid) : k;
+    const matches = siteParams.filter(
+      (p) => p.key === keyStr || p.pid === keyStr || p.name === keyStr || resolveEffectiveKey(p, '') === keyStr
+    );
+
+    if (matches.length > 0) {
+      for (const found of matches) {
+        const effKey = resolveEffectiveKey(found, keyStr);
+        const dedupId = `${effKey}__${found.pid || found.id || found.name || ''}`;
+        if (seenKeys.has(dedupId)) continue;
+        seenKeys.add(dedupId);
+
+        const customUnit = paramUnits && (paramUnits[effKey] || paramUnits[keyStr]);
+        const defaultUnit = getDefaultUnitForParam(effKey, found.unit);
+        const unit = (customUnit !== undefined && customUnit !== '') ? customUnit.trim() : defaultUnit;
+        results.push({
+          key: effKey,
+          name: found.name || effKey,
+          pid: found.pid,
+          value: found.value !== undefined && found.value !== null ? found.value : 0,
+          unit,
+          limit: found.limit || 0,
+        });
+      }
+    } else if (keyStr) {
+      const effKey = resolveEffectiveKey(null, keyStr);
+      if (!seenKeys.has(effKey)) {
+        seenKeys.add(effKey);
+        const customUnit = paramUnits && (paramUnits[effKey] || paramUnits[keyStr]);
+        const defaultUnit = getDefaultUnitForParam(effKey, null);
+        const unit = (customUnit !== undefined && customUnit !== '') ? customUnit.trim() : defaultUnit;
+        results.push({
+          key: effKey,
+          name: effKey,
+          value: 0,
+          unit,
+          limit: 0,
+        });
+      }
+    }
+  }
+
+  // For Dust Portal, always ensure any deployed PM10 and PM2.5 parameters on the site are included
+  if (isDustBoard) {
+    for (const p of siteParams) {
+      const effKey = resolveEffectiveKey(p, p.key);
+      if (effKey === 'PM10' || effKey === 'PM2.5') {
+        const alreadyHas = results.some((r) => r.key === effKey);
+        if (!alreadyHas) {
+          const customUnit = paramUnits && (paramUnits[effKey] || paramUnits[p.key]);
+          const defaultUnit = getDefaultUnitForParam(effKey, p.unit);
+          const unit = (customUnit !== undefined && customUnit !== '') ? customUnit.trim() : defaultUnit;
+          results.push({
+            key: effKey,
+            name: p.name || effKey,
+            pid: p.pid,
+            value: p.value !== undefined && p.value !== null ? p.value : 0,
+            unit,
+            limit: p.limit || 0,
+          });
+        }
+      }
+    }
+  }
+
+  return results;
 }
 
 function formatIstDate(dateVal) {
@@ -271,6 +383,8 @@ export default function Live() {
   allCredsRef.current = allCreds;
   const isPushingRef = useRef(false);
   isPushingRef.current = pushing || autoPushInProgress || testing;
+  const triggerAutoPushRef = useRef(null);
+  const doMultiPushRef = useRef(null);
 
   /* Auto-select site from query param ?site=... */
   useEffect(() => {
@@ -295,9 +409,10 @@ export default function Live() {
     const saved = allCreds[key] || allCreds[selectedSite.id + '|' + selectedBoard.code] || emptyCreds();
     const siteParams = (selectedSite.params || []).map((p) => p.key);
 
+    const savedParams = normalizeParamKeys(saved.parameters);
     const initialParams =
-      saved.parameters && saved.parameters.length
-        ? saved.parameters
+      savedParams.length
+        ? savedParams
         : siteParams;
 
     const initialApiUrl =
@@ -315,6 +430,9 @@ export default function Live() {
     setDraft(
       Object.assign({}, emptyCreds(), saved, {
         apiUrl: initialApiUrl,
+        latitude: saved.latitude !== undefined && saved.latitude !== '' ? saved.latitude : (selectedSite.lat != null ? String(selectedSite.lat) : ''),
+        longitude: saved.longitude !== undefined && saved.longitude !== '' ? saved.longitude : (selectedSite.lng != null ? String(selectedSite.lng) : ''),
+        serialNumber: saved.serialNumber || '',
         parameters: initialParams,
         paramUnits: saved.paramUnits || {},
         autoPush: isAutoOn,
@@ -333,15 +451,22 @@ export default function Live() {
           }
           const found = res && res.boards && res.boards.find((b) => b.boardCode === selectedBoard.code);
           if (found) {
+            const dustMeta = (found.paramTokens && found.paramTokens.__dust_meta) || (found.param_tokens && found.param_tokens.__dust_meta) || {};
+            const dbLat = found.latitude !== undefined && found.latitude !== '' ? String(found.latitude) : (dustMeta.latitude !== undefined && dustMeta.latitude !== '' ? String(dustMeta.latitude) : '');
+            const dbLng = found.longitude !== undefined && found.longitude !== '' ? String(found.longitude) : (dustMeta.longitude !== undefined && dustMeta.longitude !== '' ? String(dustMeta.longitude) : '');
+            const dbSerial = found.serialNumber || dustMeta.serialNumber || '';
             setDraft((prev) => ({
               ...prev,
               apiUrl: found.apiUrl || prev.apiUrl,
-              stationId: found.stationId !== undefined ? found.stationId : prev.stationId,
-              deviceId: found.deviceId !== undefined ? found.deviceId : prev.deviceId,
-              tokenId: found.tokenId !== undefined ? found.tokenId : prev.tokenId,
+              stationId: found.stationId !== undefined && found.stationId !== '' ? found.stationId : prev.stationId,
+              deviceId: found.deviceId !== undefined && found.deviceId !== '' ? found.deviceId : prev.deviceId,
+              tokenId: found.tokenId !== undefined && found.tokenId !== '' ? found.tokenId : prev.tokenId,
+              serialNumber: dbSerial || prev.serialNumber || '',
+              latitude: dbLat !== '' ? dbLat : prev.latitude,
+              longitude: dbLng !== '' ? dbLng : prev.longitude,
               publicKeyPem: found.publicKeyPem !== undefined ? found.publicKeyPem : prev.publicKeyPem,
               publicKeyFileName: found.publicKeyFileName !== undefined ? found.publicKeyFileName : prev.publicKeyFileName,
-              parameters: found.parameters && found.parameters.length ? found.parameters : prev.parameters,
+              parameters: found.parameters && found.parameters.length ? normalizeParamKeys(found.parameters) : prev.parameters,
               paramUnits: found.paramUnits ? { ...(prev.paramUnits || {}), ...found.paramUnits } : prev.paramUnits,
               paramTokens: cleanParamTokens(found.paramTokens || found.param_tokens || prev.paramTokens),
               autoPush: found.autoPush !== undefined ? Boolean(found.autoPush) : prev.autoPush,
@@ -375,7 +500,7 @@ export default function Live() {
               tokenId: res.config.tokenId !== undefined ? res.config.tokenId : prev.tokenId,
               publicKeyPem: res.config.publicKeyPem !== undefined ? res.config.publicKeyPem : prev.publicKeyPem,
               publicKeyFileName: res.config.publicKeyFileName !== undefined ? res.config.publicKeyFileName : prev.publicKeyFileName,
-              parameters: res.config.parameters && res.config.parameters.length ? res.config.parameters : prev.parameters,
+              parameters: res.config.parameters && res.config.parameters.length ? normalizeParamKeys(res.config.parameters) : prev.parameters,
               paramUnits: res.config.paramUnits ? { ...(prev.paramUnits || {}), ...res.config.paramUnits } : prev.paramUnits,
               paramTokens: cleanParamTokens(res.config.paramTokens || res.config.param_tokens || prev.paramTokens),
               autoPush: res.config.autoPush !== undefined ? Boolean(res.config.autoPush) : prev.autoPush,
@@ -395,7 +520,7 @@ export default function Live() {
     };
 
     loadFromDb();
-  }, [selectedSite, selectedBoard, allCreds]);
+  }, [selectedSite?.id, selectedSite?.siteCode, selectedBoard?.code]);
 
   /* ------------------------------------------------------------
      Cloud Status Polling: Periodically refresh database sync
@@ -437,18 +562,12 @@ export default function Live() {
     if (!draft.stationId || !draft.deviceId) return;
 
     setLoadingPreview(true);
-    const paramDetails = (draft.parameters || []).map((k) => {
-      const found = (selectedSite.params || []).find((p) => p.key === k) || {};
-      const customUnit = draft.paramUnits && draft.paramUnits[k];
-      const defaultUnit = getDefaultUnitForParam(k, found.unit);
-      const unit = (customUnit !== undefined && customUnit !== '') ? customUnit.trim() : defaultUnit;
-      return {
-        key: k,
-        name: found.name || k,
-        value: found.value !== undefined ? found.value : 0,
-        unit: unit,
-      };
-    });
+    const paramDetails = buildParamDetailsForSite(
+      selectedSite,
+      draft.parameters || [],
+      draft.paramUnits || {},
+      selectedBoard.code === 'DUST' || selectedBoard.isDust
+    );
 
     api.previewCpcb({
       siteId: selectedSite.id,
@@ -489,13 +608,13 @@ export default function Live() {
     setUnlocking(true);
     try {
       const result = await api.liveUnlock(unlockId, unlockPass);
-      setUnlock({ token: result.token, expiresAt: Date.now() + 8 * 3600000 });
+      setUnlock({ token: result.token, expiresAt: Date.now() + 24 * 3600000 });
       setUnlocked(true);
       toast.success('Live push unlocked.');
     } catch (e) {
       /* Fallback for master credential */
       if (unlockId === 'SZ_Chandan' && unlockPass === 'SZ_2026_ECO#') {
-        setUnlock({ token: 'dev-token', expiresAt: Date.now() + 8 * 3600000 });
+        setUnlock({ token: 'dev-token', expiresAt: Date.now() + 24 * 3600000 });
         setUnlocked(true);
         toast.success('Live push unlocked (master override).');
       } else {
@@ -508,7 +627,7 @@ export default function Live() {
 
   const unlockWithSession = () => {
     if (session && (session.role === 'admin' || session.role === 'engineer')) {
-      setUnlock({ token: session.token || 'admin-session', expiresAt: Date.now() + 8 * 3600000 });
+      setUnlock({ token: session.token || 'admin-session', expiresAt: Date.now() + 24 * 3600000 });
       setUnlocked(true);
       toast.success(`Unlocked with active ${session.role} session`);
     } else {
@@ -526,24 +645,62 @@ export default function Live() {
     setAllCreds(next);
     saveAllCreds(next);
 
+    // Update site lat/lng in memory and database if valid coordinates were entered
+    if (d.latitude !== undefined && d.latitude !== '' && !isNaN(Number(d.latitude))) {
+      selectedSite.lat = Number(d.latitude);
+    }
+    if (d.longitude !== undefined && d.longitude !== '' && !isNaN(Number(d.longitude))) {
+      selectedSite.lng = Number(d.longitude);
+    }
+    if (
+      d.latitude !== undefined && d.latitude !== '' && !isNaN(Number(d.latitude)) &&
+      d.longitude !== undefined && d.longitude !== '' && !isNaN(Number(d.longitude)) &&
+      api.patchSiteState
+    ) {
+      api.patchSiteState(siteKeyId, {
+        lat: Number(d.latitude),
+        lng: Number(d.longitude),
+      }).catch(() => {});
+    }
+
     // Persist to 24/7 Cloud PostgreSQL Database for this board
     const isAutoOn = autoPushEnabled && d.autoPush !== false;
     try {
+      const dustMetaPayload = {
+        serialNumber: d.serialNumber || '',
+        latitude: d.latitude !== undefined ? String(d.latitude) : '',
+        longitude: d.longitude !== undefined ? String(d.longitude) : '',
+      };
       if (api.saveBoardConfig) {
+        const isDustCurrent = selectedBoard.code === 'DUST' || selectedBoard.isDust;
         await api.saveBoardConfig(siteKeyId, {
           ...d,
+          stationId: d.stationId || d.siteId || '',
+          deviceId: d.deviceId?.trim() || (isDustCurrent ? (d.stationId || d.siteId || '') : (d.deviceId || '')),
+          serialNumber: dustMetaPayload.serialNumber,
+          latitude: dustMetaPayload.latitude,
+          longitude: dustMetaPayload.longitude,
           boardCode: selectedBoard.code,
           boardName: selectedBoard.name,
           autoPush: isAutoOn,
           action: isAutoOn ? 'start' : 'stop',
-          paramTokens: d.paramTokens || {},
+          paramTokens: {
+            ...(d.paramTokens || {}),
+            __dust_meta: dustMetaPayload,
+          },
         });
       } else if (selectedBoard.code === 'CPCB' && api.saveCpcbConfig) {
         await api.saveCpcbConfig(siteKeyId, {
           ...d,
+          serialNumber: dustMetaPayload.serialNumber,
+          latitude: dustMetaPayload.latitude,
+          longitude: dustMetaPayload.longitude,
           autoPush: isAutoOn,
           action: isAutoOn ? 'start' : 'stop',
-          paramTokens: d.paramTokens || {},
+          paramTokens: {
+            ...(d.paramTokens || {}),
+            __dust_meta: dustMetaPayload,
+          },
         });
       }
       if (!silent) {
@@ -559,16 +716,28 @@ export default function Live() {
     }
   };
 
-  // Auto-save debounce: when user enters/edits details to hit data, automatically persist to DB & cron
+    // Auto-save debounce: when user enters/edits details to hit data, automatically persist to DB & cron
   useEffect(() => {
     if (!selectedSite || !selectedBoard) return;
+    const isDustBoard = selectedBoard.code === 'DUST' || selectedBoard.isDust;
     const hasParamTokens = Object.values(draft.paramTokens || {}).some(
       (t) => t && t.tokenId && String(t.tokenId).trim()
     );
-    const hasCreds = Boolean(
-      (draft.stationId?.trim() && draft.deviceId?.trim() && draft.tokenId?.trim() && draft.publicKeyPem?.trim()) ||
-      (hasParamTokens && draft.publicKeyPem?.trim())
+    const hasDustDetails = isDustBoard && Boolean(
+      draft.stationId?.trim() ||
+      draft.siteId?.trim() ||
+      draft.deviceId?.trim() ||
+      draft.tokenId?.trim() ||
+      draft.serialNumber?.trim() ||
+      (draft.latitude !== undefined && draft.latitude !== '') ||
+      (draft.longitude !== undefined && draft.longitude !== '')
     );
+    const hasCreds = isDustBoard
+      ? hasDustDetails
+      : Boolean(
+          (draft.stationId?.trim() && draft.deviceId?.trim() && draft.tokenId?.trim() && draft.publicKeyPem?.trim()) ||
+          (hasParamTokens && draft.publicKeyPem?.trim())
+        );
     if (!hasCreds) return;
 
     const timer = setTimeout(() => {
@@ -580,8 +749,12 @@ export default function Live() {
     selectedSite,
     selectedBoard,
     draft.stationId,
+    draft.siteId,
     draft.deviceId,
     draft.tokenId,
+    draft.serialNumber,
+    draft.latitude,
+    draft.longitude,
     draft.publicKeyPem,
     draft.parameters,
     draft.paramUnits,
@@ -753,6 +926,9 @@ export default function Live() {
       stationId: '',
       deviceId: '',
       tokenId: '',
+      serialNumber: '',
+      latitude: '',
+      longitude: '',
       publicKeyPem: '',
       publicKeyFileName: '',
       autoPush: false,
@@ -794,6 +970,9 @@ export default function Live() {
       if (boardCode === 'CPCB') {
         return Boolean(draft.stationId?.trim() && draft.deviceId?.trim() && draft.tokenId?.trim() && draft.publicKeyPem?.trim());
       }
+      if (boardCode === 'DUST') {
+        return Boolean((draft.stationId?.trim() || draft.siteId?.trim()) && draft.tokenId?.trim() && draft.apiUrl?.trim());
+      }
       return Boolean(draft.tokenId?.trim() && (draft.stationId?.trim() || draft.siteId?.trim()));
     }
     // Saved in cloud PostgreSQL?
@@ -801,6 +980,10 @@ export default function Live() {
     if (dbMatch) {
       if (boardCode === 'CPCB') {
         if (dbMatch.stationId?.trim() && dbMatch.deviceId?.trim() && dbMatch.tokenId?.trim() && dbMatch.publicKeyPem?.trim()) {
+          return true;
+        }
+      } else if (boardCode === 'DUST') {
+        if ((dbMatch.stationId?.trim() || dbMatch.siteId?.trim()) && dbMatch.tokenId?.trim() && dbMatch.apiUrl?.trim()) {
           return true;
         }
       } else {
@@ -815,6 +998,9 @@ export default function Live() {
     if (saved) {
       if (boardCode === 'CPCB') {
         return Boolean(saved.stationId?.trim() && saved.deviceId?.trim() && saved.tokenId?.trim() && saved.publicKeyPem?.trim());
+      }
+      if (boardCode === 'DUST') {
+        return Boolean((saved.stationId?.trim() || saved.siteId?.trim()) && saved.deviceId?.trim() && saved.tokenId?.trim() && saved.apiUrl?.trim());
       }
       return Boolean(saved.tokenId?.trim() && (saved.stationId?.trim() || saved.siteId?.trim()));
     }
@@ -887,7 +1073,7 @@ export default function Live() {
         siteId: dbMatch.siteId || dbMatch.stationId || saved.siteId || '',
         siteUserId: dbMatch.siteUserId || saved.siteUserId || '',
         password: dbMatch.password || saved.password || '',
-        parameters: dbMatch.parameters && dbMatch.parameters.length ? dbMatch.parameters : saved.parameters,
+        parameters: dbMatch.parameters && dbMatch.parameters.length ? normalizeParamKeys(dbMatch.parameters) : normalizeParamKeys(saved.parameters),
         paramUnits: dbMatch.paramUnits || saved.paramUnits || {},
         autoPush: dbMatch.autoPush !== undefined ? Boolean(dbMatch.autoPush) : saved.autoPush,
         intervalMinutes: dbMatch.intervalMinutes || saved.intervalMinutes || 15,
@@ -930,6 +1116,7 @@ export default function Live() {
     if (!selectedSite || !selectedBoard) return;
 
     const isCpcb = selectedBoard.code === 'CPCB';
+    const isDust = selectedBoard.code === 'DUST' || selectedBoard.isDust;
 
     // Validation
     if (isCpcb) {
@@ -949,12 +1136,25 @@ export default function Live() {
         toast.error('Please attach or paste the Public.pem RSA key');
         return;
       }
+    } else if (isDust) {
+      if (!draft.apiUrl || !draft.apiUrl.trim()) {
+        toast.error('Please enter the manual API endpoint URL for Dust Portal');
+        return;
+      }
+      if (!(draft.stationId?.trim() || draft.siteId?.trim())) {
+        toast.error('Please enter the Site ID for Dust Portal');
+        return;
+      }
+      if (!draft.tokenId || !draft.tokenId.trim()) {
+        toast.error('Please enter the Token Key for Dust Portal');
+        return;
+      }
     } else {
       if (!draft.tokenId.trim()) {
         toast.error('Enter the Token ID for ' + selectedBoard.code);
         return;
       }
-      if (!draft.siteId.trim()) {
+      if (!(draft.siteId?.trim() || draft.stationId?.trim())) {
         toast.error('Enter the Site ID for ' + selectedBoard.code);
         return;
       }
@@ -974,19 +1174,12 @@ export default function Live() {
         persistCreds(true).catch(() => {});
       }
 
-      const paramDetails = draft.parameters.map((k) => {
-        const found = (selectedSite.params || []).find((p) => p.key === k) || {};
-        const customUnit = draft.paramUnits && draft.paramUnits[k];
-        const defaultUnit = getDefaultUnitForParam(k, found.unit);
-        const unit = (customUnit !== undefined && customUnit !== '') ? customUnit.trim() : defaultUnit;
-        return {
-          key: k,
-          name: found.name || k,
-          value: found.value !== undefined ? found.value : 0,
-          unit: unit,
-          limit: found.limit || 0,
-        };
-      });
+      const paramDetails = buildParamDetailsForSite(
+        selectedSite,
+        draft.parameters || [],
+        draft.paramUnits || {},
+        isDust
+      );
 
       const siteKeyId = selectedSite.siteCode || selectedSite.id;
 
@@ -994,18 +1187,32 @@ export default function Live() {
         siteId: siteKeyId,
         board: selectedBoard.code,
         apiUrl: draft.apiUrl || selectedBoard.url,
-        stationId: draft.stationId,
-        deviceId: draft.deviceId,
+        stationId: draft.stationId || draft.siteId,
+        deviceId: draft.deviceId?.trim() || (isDust ? (draft.stationId || draft.siteId) : draft.deviceId),
         tokenId: draft.tokenId,
+        serialNumber: draft.serialNumber || '',
+        latitude: draft.latitude !== undefined && draft.latitude !== '' ? Number(draft.latitude) : (selectedSite.lat != null ? Number(selectedSite.lat) : undefined),
+        longitude: draft.longitude !== undefined && draft.longitude !== '' ? Number(draft.longitude) : (selectedSite.lng != null ? Number(selectedSite.lng) : undefined),
         publicKeyPem: draft.publicKeyPem,
         publicKeyFileName: draft.publicKeyFileName,
         payloadMode: draft.payloadMode,
         parameters: paramDetails,
         paramUnits: draft.paramUnits || {},
-        paramTokens: draft.paramTokens || {},
+        paramTokens: {
+          ...(draft.paramTokens || {}),
+          ...(isDust
+            ? {
+                __dust_meta: {
+                  serialNumber: draft.serialNumber || '',
+                  latitude: draft.latitude || '',
+                  longitude: draft.longitude || '',
+                },
+              }
+            : {}),
+        },
         autoPush: draft.autoPush !== false,
         dryRun: Boolean(isDryRun),
-        // Legacy fallback fields for state boards
+        // Legacy fallback fields for state boards & Dust portal
         boardSiteId: draft.siteId || draft.stationId,
         siteUserId: draft.siteUserId,
         password: draft.password,
@@ -1127,19 +1334,12 @@ export default function Live() {
           ? boardCreds.parameters
           : (draft.parameters && draft.parameters.length ? draft.parameters : (selectedSite.params || []).map((p) => p.key));
 
-        const paramDetails = paramsToUse.map((k) => {
-          const found = (selectedSite.params || []).find((p) => p.key === k) || {};
-          const customUnit = (boardCreds.paramUnits && boardCreds.paramUnits[k]) || (draft.paramUnits && draft.paramUnits[k]);
-          const defaultUnit = getDefaultUnitForParam(k, found.unit);
-          const unit = (customUnit !== undefined && customUnit !== '') ? customUnit.trim() : defaultUnit;
-          return {
-            key: k,
-            name: found.name || k,
-            value: found.value !== undefined ? found.value : 0,
-            unit: unit,
-            limit: found.limit || 0,
-          };
-        });
+        const paramDetails = buildParamDetailsForSite(
+          selectedSite,
+          paramsToUse,
+          { ...(draft.paramUnits || {}), ...(boardCreds.paramUnits || {}) },
+          boardCode === 'DUST'
+        );
 
         const payload = {
           siteId: siteKeyId,
@@ -1148,6 +1348,9 @@ export default function Live() {
           stationId: boardCreds.stationId || boardCreds.siteId,
           deviceId: boardCreds.deviceId,
           tokenId: boardCreds.tokenId,
+          serialNumber: boardCreds.serialNumber || '',
+          latitude: boardCreds.latitude !== undefined && boardCreds.latitude !== '' ? Number(boardCreds.latitude) : (selectedSite.lat != null ? Number(selectedSite.lat) : undefined),
+          longitude: boardCreds.longitude !== undefined && boardCreds.longitude !== '' ? Number(boardCreds.longitude) : (selectedSite.lng != null ? Number(selectedSite.lng) : undefined),
           publicKeyPem: boardCreds.publicKeyPem,
           publicKeyFileName: boardCreds.publicKeyFileName,
           payloadMode: boardCreds.payloadMode || 'standard',
@@ -1271,18 +1474,21 @@ export default function Live() {
     if (!autoPushEnabled) return;
     setSecondsUntilNextPush(getSecondsUntilNextBoundary());
 
+    const getCurrentSlotId = () => Math.floor((Date.now() + 5.5 * 3600000) / (15 * 60 * 1000));
+    if (lastAutoPushedSlotRef.current === null) {
+      lastAutoPushedSlotRef.current = getCurrentSlotId();
+    }
+
     const intervalId = setInterval(() => {
       const remaining = getSecondsUntilNextBoundary();
       setSecondsUntilNextPush(remaining);
 
       // Current 15-minute slot boundary identifier
-      const istEpoch = Date.now() + 5.5 * 3600000;
-      const currentSlotId = Math.floor(istEpoch / (15 * 60 * 1000));
+      const currentSlotId = getCurrentSlotId();
 
-      // Slot rollover occurs when remaining is at or near 0, or right after reset (remaining >= 897)
-      const isAtSlotBoundary = remaining <= 1 || remaining >= 897;
-
-      if (isAtSlotBoundary && lastAutoPushedSlotRef.current !== currentSlotId) {
+      // Trigger whenever we cross into a new 15-minute slot (:00, :15, :30, :45),
+      // even if the browser tab throttled setInterval past remaining === 0.
+      if (currentSlotId > lastAutoPushedSlotRef.current) {
         lastAutoPushedSlotRef.current = currentSlotId;
 
         // Actively transmit if not currently busy
@@ -1292,20 +1498,30 @@ export default function Live() {
           const currentSite = selectedSiteRef.current;
           const currentMulti = multiSelectedBoardCodesRef.current;
 
-          const hasValidCreds = Boolean(
-            currentSite &&
-            currentDraft.stationId?.trim() &&
-            currentDraft.deviceId?.trim() &&
-            currentDraft.tokenId?.trim() &&
-            currentDraft.publicKeyPem?.trim()
-          );
+          const currentBoard = selectedBoardRef.current;
+          const isDustBoard = currentBoard && (currentBoard.code === 'DUST' || currentBoard.isDust);
 
-          if (currentMultiMode && currentMulti && currentMulti.length > 0) {
+          const hasValidCreds = isDustBoard
+            ? Boolean(
+                currentSite &&
+                currentDraft.apiUrl?.trim() &&
+                (currentDraft.stationId?.trim() || currentDraft.siteId?.trim()) &&
+                currentDraft.tokenId?.trim()
+              )
+            : Boolean(
+                currentSite &&
+                currentDraft.stationId?.trim() &&
+                currentDraft.deviceId?.trim() &&
+                currentDraft.tokenId?.trim() &&
+                currentDraft.publicKeyPem?.trim()
+              );
+
+          if (currentMultiMode && currentMulti && currentMulti.length > 0 && doMultiPushRef.current) {
             toast('⏰ 15-Minute boundary reached: Auto-transmitting to selected boards...', { icon: '📡' });
-            doMultiPush(false, true);
-          } else if (hasValidCreds) {
-            toast('⏰ 15-Minute boundary reached: Auto-transmitting to CPCB...', { icon: '📡' });
-            triggerAutoPush(true);
+            doMultiPushRef.current(false, true);
+          } else if (hasValidCreds && triggerAutoPushRef.current) {
+            toast(`⏰ 15-Minute boundary reached: Auto-transmitting to ${currentBoard?.code || 'CPCB'}...`, { icon: '📡' });
+            triggerAutoPushRef.current(true);
           }
         }
 
@@ -1318,7 +1534,13 @@ export default function Live() {
   }, [autoPushEnabled, refreshCloudStatus]);
 
   const triggerAutoPush = async (isScheduled = false) => {
-    if (!selectedSite || !draft.stationId?.trim() || !draft.deviceId?.trim() || !draft.tokenId?.trim() || !draft.publicKeyPem?.trim()) {
+    const isDustBoard = selectedBoard && (selectedBoard.code === 'DUST' || selectedBoard.isDust);
+    if (isDustBoard) {
+      if (!selectedSite || !draft.apiUrl?.trim() || !(draft.stationId?.trim() || draft.siteId?.trim()) || !draft.tokenId?.trim()) {
+        if (!isScheduled) toast.error('Complete Manual API Endpoint, Site ID, and Token Key first.');
+        return;
+      }
+    } else if (!selectedSite || !draft.stationId?.trim() || !draft.deviceId?.trim() || !draft.tokenId?.trim() || !draft.publicKeyPem?.trim()) {
       if (!isScheduled) toast.error('Complete Station ID, Device ID, Token ID, and Public.pem first.');
       return;
     }
@@ -1328,19 +1550,12 @@ export default function Live() {
     const timeStr = new Date().toLocaleTimeString();
 
     try {
-      const paramDetails = (draft.parameters || []).map((k) => {
-        const found = (selectedSite.params || []).find((p) => p.key === k) || {};
-        const customUnit = draft.paramUnits && draft.paramUnits[k];
-        const defaultUnit = getDefaultUnitForParam(k, found.unit);
-        const unit = (customUnit !== undefined && customUnit !== '') ? customUnit.trim() : defaultUnit;
-        return {
-          key: k,
-          name: found.name || k,
-          value: found.value !== undefined ? found.value : 0,
-          unit: unit,
-          limit: found.limit || 0,
-        };
-      });
+      const paramDetails = buildParamDetailsForSite(
+        selectedSite,
+        draft.parameters || [],
+        draft.paramUnits || {},
+        isDustBoard
+      );
 
       const siteKeyId = selectedSite.siteCode || selectedSite.id;
 
@@ -1348,9 +1563,13 @@ export default function Live() {
         siteId: siteKeyId,
         board: (selectedBoard && selectedBoard.code) || 'CPCB',
         apiUrl: draft.apiUrl || 'https://cems.cpcb.gov.in/v1.0/industry/data',
-        stationId: draft.stationId,
-        deviceId: draft.deviceId,
+        stationId: draft.stationId || draft.siteId,
+        boardSiteId: draft.siteId || draft.stationId,
+        deviceId: draft.deviceId?.trim() || (isDustBoard ? (draft.stationId || draft.siteId) : draft.deviceId),
         tokenId: draft.tokenId,
+        serialNumber: draft.serialNumber || '',
+        latitude: draft.latitude !== undefined && draft.latitude !== '' ? Number(draft.latitude) : (selectedSite.lat != null ? Number(selectedSite.lat) : undefined),
+        longitude: draft.longitude !== undefined && draft.longitude !== '' ? Number(draft.longitude) : (selectedSite.lng != null ? Number(selectedSite.lng) : undefined),
         publicKeyPem: draft.publicKeyPem,
         publicKeyFileName: draft.publicKeyFileName,
         payloadMode: draft.payloadMode,
@@ -1399,6 +1618,9 @@ export default function Live() {
       setSecondsUntilNextPush(getSecondsUntilNextBoundary());
     }
   };
+
+  doMultiPushRef.current = doMultiPush;
+  triggerAutoPushRef.current = triggerAutoPush;
 
   const toggleAutoPush = async (enableState) => {
     const next = enableState !== undefined ? enableState : !autoPushEnabled;
@@ -1495,8 +1717,12 @@ export default function Live() {
     try {
       toast.loading('⚡ Triggering 24/7 cloud cron across all registered sites...', { id: 'cron-all' });
       const res = await api.triggerAutoPushNow(null, null);
-      const count = (res && (res.processedCount || res.count || (res.results && res.results.length))) || 'all';
-      toast.success(`⚡ Cron executed across ${count} sites in parallel!`, { id: 'cron-all' });
+      if (!res || res.ok === false) {
+        throw new Error((res && res.error) || 'Failed to trigger cron across sites');
+      }
+      const summary = res.summary || res;
+      const count = summary.processedCount || summary.count || (summary.results && summary.results.length) || 0;
+      toast.success(`⚡ Cron executed across ${count} site(s) in parallel!`, { id: 'cron-all' });
       refreshCloudStatus();
       if (showMultiSiteModal) fetchMultiSiteConfigs();
     } catch (e) {
@@ -2080,6 +2306,7 @@ export default function Live() {
      ========================================================== */
   if (selectedSite) {
     const isCpcb = selectedBoard && selectedBoard.code === 'CPCB';
+    const isDust = selectedBoard && (selectedBoard.code === 'DUST' || selectedBoard.isDust);
     const allParams = (selectedSite.params || []).map((p) => p.key);
     const selectedCount = draft.parameters.length;
 
@@ -2093,6 +2320,8 @@ export default function Live() {
     );
     const isReadyToPush = isCpcb
       ? Boolean(hasTokenCredentials && hasPemAttached && selectedCount > 0)
+      : isDust
+      ? Boolean(draft.apiUrl?.trim() && (draft.siteId?.trim() || draft.stationId?.trim()) && draft.tokenId?.trim() && selectedCount > 0)
       : Boolean(draft.tokenId?.trim() && (draft.siteId?.trim() || draft.stationId?.trim()) && selectedCount > 0);
 
     const multiConfiguredCount = multiSelectedBoardCodes.filter(checkBoardConfigured).length;
@@ -2255,16 +2484,25 @@ export default function Live() {
               </div>
 
               <div className="fg">
-                <label>Target API URL</label>
+                <label>
+                  {isDust ? 'Manual Dust Portal API URL' : 'Target API URL'}{' '}
+                  {isDust && <span className="req">*</span>}
+                </label>
                 <input
                   value={draft.apiUrl}
                   onChange={(e) => setDraft({ ...draft, apiUrl: e.target.value })}
-                  placeholder="https://cems.cpcb.gov.in/v1.0/industry/data"
+                  placeholder={isDust ? 'Embed Dust Portal API URL manually (e.g. https://...)' : 'https://cems.cpcb.gov.in/v1.0/industry/data'}
                   style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
                 />
                 <div className="hint" style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>{selectedBoard.isCpcb ? 'Official CPCB v1.0 data endpoint' : `${selectedBoard.code} endpoint`}</span>
-                  {draft.apiUrl !== (selectedBoard.isCpcb ? 'https://cems.cpcb.gov.in/v1.0/industry/data' : selectedBoard.url) && (
+                  <span>
+                    {selectedBoard.isCpcb
+                      ? 'Official CPCB v1.0 data endpoint'
+                      : isDust
+                      ? 'Manual API endpoint for Dust Portal transmission'
+                      : `${selectedBoard.code} endpoint`}
+                  </span>
+                  {!isDust && draft.apiUrl !== (selectedBoard.isCpcb ? 'https://cems.cpcb.gov.in/v1.0/industry/data' : selectedBoard.url) && (
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -2493,16 +2731,20 @@ export default function Live() {
               </div>
             )}
 
-            {/* ---- CPCB Credentials & Key Panel ---- */}
+            {/* ---- CPCB / Dust Portal / State Board Credentials Panel ---- */}
             <Panel
               title={
                 isCpcb
                   ? 'CPCB OCEMS Credentials & Industry Key'
+                  : isDust
+                  ? 'Dust Portal Credentials & Manual API Configuration'
                   : selectedBoard.code + ' Credentials'
               }
               hint={
                 isCpcb
                   ? 'Mandatory Station ID, Device ID, Token ID, and Public.pem issued by CPCB'
+                  : isDust
+                  ? 'Embed the Dust Portal API URL manually along with Site ID, Device ID, and Token Key'
                   : 'Enter registration IDs and credentials issued by ' + selectedBoard.code
               }
               right={
@@ -3219,6 +3461,173 @@ export default function Live() {
                     </div>
                   </div>
                 </div>
+              ) : isDust ? (
+                /* ================= DUST PORTAL DEDICATED FORM (API URL, SITE ID, DEVICE ID, SERIAL NUMBER, LATITUDE, LONGITUDE, TOKEN KEY) ================= */
+                <div className="form-grid">
+                  <div className="fg fg-wide">
+                    <label>
+                      Embed Dust Portal API Endpoint (Manual) <span className="req">*</span>
+                    </label>
+                    <input
+                      value={draft.apiUrl || ''}
+                      onChange={(e) => setDraft({ ...draft, apiUrl: e.target.value })}
+                      placeholder="https://example-dust-portal.gov.in/api/v1/data"
+                      style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}
+                    />
+                    <div className="hint">
+                      Paste or type the exact Dust Portal API endpoint URL where telemetry data will be hit
+                    </div>
+                  </div>
+
+                  <div className="fg">
+                    <label>
+                      Site ID <span className="req">*</span>
+                    </label>
+                    <input
+                      value={draft.stationId || draft.siteId || ''}
+                      onChange={(e) => setDraft({ ...draft, stationId: e.target.value, siteId: e.target.value })}
+                      placeholder="e.g. SITE_101 or station_1234"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    />
+                    <div className="hint">
+                      Registered Site ID on the Dust Portal
+                    </div>
+                  </div>
+
+                  <div className="fg">
+                    <label>
+                      Device ID
+                    </label>
+                    <input
+                      value={draft.deviceId || ''}
+                      onChange={(e) => setDraft({ ...draft, deviceId: e.target.value })}
+                      placeholder="e.g. DEVICE_501 (defaults to Site ID if blank)"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    />
+                    <div className="hint">
+                      Registered Dust sensor Device ID (optional for DPCC portals that only use Site Id &amp; Token)
+                    </div>
+                  </div>
+
+                  <div className="fg">
+                    <label>
+                      Serial Number
+                    </label>
+                    <input
+                      value={draft.serialNumber || ''}
+                      onChange={(e) => setDraft({ ...draft, serialNumber: e.target.value })}
+                      placeholder="e.g. SN-2026-001"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    />
+                    <div className="hint">
+                      Dust analyzer / instrument Serial Number
+                    </div>
+                  </div>
+
+                  <div className="fg">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                      <label style={{ margin: 0 }}>
+                        Token Key <span className="req">*</span>
+                      </label>
+                      {Boolean(draft.tokenId?.trim() || draft.stationId?.trim() || draft.siteId?.trim() || draft.deviceId?.trim() || draft.serialNumber?.trim()) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ padding: '2px 8px', fontSize: 11, color: 'var(--st-red)', height: 22 }}
+                          onClick={deleteTokenDetails}
+                          disabled={deletingToken}
+                          title="Delete saved credentials for Dust Portal"
+                        >
+                          {deletingToken ? '⏳ Deleting…' : '🗑️ Delete Credentials'}
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      value={draft.tokenId || ''}
+                      onChange={(e) => setDraft({ ...draft, tokenId: e.target.value })}
+                      placeholder="Enter Token Key for Dust Portal"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    />
+                    <div className="hint">
+                      Authentication Token Key for Dust Portal API transmission
+                    </div>
+                  </div>
+
+                  <div className="fg">
+                    <label>
+                      Latitude
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={draft.latitude !== undefined ? draft.latitude : ''}
+                      onChange={(e) => setDraft({ ...draft, latitude: e.target.value })}
+                      placeholder="e.g. 28.6139"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    />
+                    <div className="hint">
+                      Site GPS Latitude coordinate
+                    </div>
+                  </div>
+
+                  <div className="fg">
+                    <label>
+                      Longitude
+                    </label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={draft.longitude !== undefined ? draft.longitude : ''}
+                      onChange={(e) => setDraft({ ...draft, longitude: e.target.value })}
+                      placeholder="e.g. 77.2090"
+                      style={{ fontFamily: 'var(--font-mono)' }}
+                    />
+                    <div className="hint">
+                      Site GPS Longitude coordinate
+                    </div>
+                  </div>
+
+                  {/* Parameters Grid */}
+                  <div className="fg fg-wide">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <label style={{ margin: 0 }}>Parameters ({selectedCount} of {allParams.length} selected)</label>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ fontSize: 11, padding: '2px 8px' }}
+                          onClick={() => setDraft({ ...draft, parameters: allParams.slice() })}
+                        >
+                          Select all
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ fontSize: 11, padding: '2px 8px' }}
+                          onClick={() => setDraft({ ...draft, parameters: [] })}
+                        >
+                          Clear all
+                        </button>
+                      </div>
+                    </div>
+                    <div className="checkgrid" style={{ marginTop: 6 }}>
+                      {(selectedSite.params || []).map((p, idx) => {
+                        const k = p.key;
+                        const on = draft.parameters.indexOf(k) !== -1;
+                        return (
+                          <label key={p.pid || (k + '-' + idx)} className={'chk ' + (on ? 'on' : '')}>
+                            <input
+                              type="checkbox"
+                              checked={on}
+                              onChange={() => toggleParam(k)}
+                            />
+                            <span>{p.name || k}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
               ) : (
                 /* ================= STATE BOARD ENHANCED FORM ================= */
                 <div className="form-grid">
@@ -3449,11 +3858,11 @@ export default function Live() {
               )}
             </Panel>
 
-            {/* ---- 24/7 Autonomous Cloud Regulatory Transmission Panel ---- */}
-            {isCpcb && (
+            {/* ---- 24/7 Autonomous Cloud Regulatory Transmission Panel (Active for CPCB, Dust Portal & SPCBs) ---- */}
+            {Boolean(selectedBoard) && (
               <Panel
-                title="🛡️ 24/7 Autonomous Regulatory Transmission (Zero Laptop Dependency)"
-                hint="Compliant with CPCB OCEMS mandate: transmits sensor packets every 15 minutes continuously from cloud servers"
+                title={`🛡️ 24/7 Autonomous ${isDust ? 'Dust Portal' : selectedBoard.code} Transmission (Every 15 Minutes)`}
+                hint={`Compliant with ${isDust ? 'Dust Portal (DPCC / UPPCB / CPCB)' : selectedBoard.code} mandate: transmits sensor packets every 15 minutes continuously from cloud servers`}
                 right={
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <span
@@ -3500,9 +3909,9 @@ export default function Live() {
                         }}
                       />
                       {autoPushEnabled && isReadyToPush
-                        ? '24/7 Cloud Engine Active'
+                        ? `24/7 Cloud Cron Active (${selectedBoard.code})`
                         : !autoPushEnabled
-                        ? '🛑 Transmission Stopped (No Data Sent to CPCB)'
+                        ? `🛑 Transmission Stopped (No Data Sent to ${selectedBoard.code})`
                         : 'Cloud Automation Paused'}
                     </span>
 
@@ -3514,7 +3923,10 @@ export default function Live() {
                         try {
                           toast.loading(`Triggering cron cycle for ${siteKeyId}...`, { id: 'cron-trig' });
                           if (api.triggerAutoPushNow) {
-                            await api.triggerAutoPushNow(siteKeyId, selectedBoard?.code || 'CPCB');
+                            const res = await api.triggerAutoPushNow(siteKeyId, selectedBoard?.code || 'CPCB');
+                            if (res && res.ok === false) {
+                              throw new Error(res.error || 'Cron trigger failed');
+                            }
                           }
                           await refreshCloudStatus();
                           toast.success('⚡ Cron transmission executed!', { id: 'cron-trig' });
@@ -3562,9 +3974,9 @@ export default function Live() {
                         fontWeight: 700,
                         boxShadow: autoPushEnabled ? '0 2px 8px rgba(239, 68, 68, 0.25)' : '0 2px 8px rgba(16, 185, 129, 0.25)',
                       }}
-                      title={autoPushEnabled ? 'Immediately stop automated data transmission of this site to CPCB' : 'Resume automated 24/7 transmission of this site to CPCB'}
+                      title={autoPushEnabled ? `Immediately stop automated data transmission of this site to ${selectedBoard.code}` : `Resume automated 24/7 transmission of this site to ${selectedBoard.code}`}
                     >
-                      {autoPushEnabled ? '🛑 Stop Transmission to CPCB' : '▶ Resume 24/7 Transmission to CPCB'}
+                      {autoPushEnabled ? `🛑 Stop 15-Min Cron (${selectedBoard.code})` : `▶ Resume 15-Min Cron (${selectedBoard.code})`}
                     </button>
                   </div>
                 }
@@ -3962,7 +4374,7 @@ export default function Live() {
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--ink-2)', paddingTop: 8, borderTop: '1px solid var(--border)' }}>
                     <span>
-                      <b>Telemetry Parameters:</b> {draft.parameters.join(', ') || 'All active parameters'}
+                      <b>Telemetry Parameters:</b> {normalizeParamKeys(draft.parameters).join(', ') || 'All active parameters'}
                     </span>
                     <span style={{ fontWeight: 600, color: isMultiReadyToPush ? 'var(--st-green)' : 'var(--st-orange)' }}>
                       {isMultiReadyToPush
@@ -3998,9 +4410,9 @@ export default function Live() {
                         fontSize: 13,
                       }}
                     >
-                      {draft.parameters
+                      {normalizeParamKeys(draft.parameters)
                         .map((k) => {
-                          const found = (selectedSite.params || []).find((p) => p.key === k);
+                          const found = (selectedSite.params || []).find((p) => p.key === k || p.pid === k || p.name === k);
                           const customUnit = draft.paramUnits && draft.paramUnits[k];
                           const defaultUnit = getDefaultUnitForParam(k, found?.unit);
                           const u = (customUnit !== undefined && customUnit !== '') ? customUnit : defaultUnit;
@@ -4019,7 +4431,7 @@ export default function Live() {
                         </span>
                       ) : (
                         <span style={{ color: 'var(--st-orange)', fontWeight: 600 }}>
-                          ⚠️ Incomplete: Please provide {isCpcb ? 'Station ID, Device ID, Token ID, and Public.pem' : 'all required credentials'}
+                          ⚠️ Incomplete: Please provide {isCpcb ? 'Station ID, Device ID, Token ID, and Public.pem' : isDust ? 'Manual API Endpoint, Site ID, Device ID, and Token Key' : 'all required credentials'}
                         </span>
                       )}
 

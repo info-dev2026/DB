@@ -7,10 +7,11 @@ import {
   useRef,
 } from 'react';
 import { mockApi } from '../api/mockApi';
-import { api as realApi } from '../api/api';
+import { api as realApi, getApiBase } from '../api/api';
 import { connectSocket, onSocket, disconnectSocket } from '../api/socket';
 import { useAuth } from './AuthContext';
 import { getCustomParamName, setCustomParamName, gradeParameter, rollup } from '../utils/cpcb';
+import { parseLastDataToMinutes } from '../utils/telemetry';
 
 const DataContext = createContext(null);
 
@@ -29,6 +30,62 @@ function normalizeSite(s) {
   });
 
   const keyIndices = {};
+
+  // Check 15-minute silence / offline lapse
+  const now = Date.now();
+  let elapsedMinutes = 999999;
+  if (s.lastSeenAt) {
+    const ms = new Date(s.lastSeenAt).getTime();
+    if (!isNaN(ms)) {
+      elapsedMinutes = Math.max(0, Math.floor((now - ms) / 60000));
+    }
+  } else if (s.lastData && s.lastData !== 'No data' && s.lastData !== '—') {
+    elapsedMinutes = parseLastDataToMinutes(s.lastData);
+  } else if (s.createdAt) {
+    const ms = new Date(s.createdAt).getTime();
+    if (!isNaN(ms)) {
+      elapsedMinutes = Math.max(0, Math.floor((now - ms) / 60000));
+    }
+  }
+
+  // If lastSeenAt wasn't present on site, check individual parameter timestamps
+  if (!s.lastSeenAt && elapsedMinutes >= 15 && Array.isArray(rawParams)) {
+    let newestParamMs = 0;
+    rawParams.forEach((p) => {
+      if (typeof p !== 'string' && p?.updatedAt) {
+        const pms = new Date(p.updatedAt).getTime();
+        if (!isNaN(pms) && pms > newestParamMs) newestParamMs = pms;
+      }
+    });
+    if (newestParamMs > 0) {
+      const pElapsed = Math.max(0, Math.floor((now - newestParamMs) / 60000));
+      if (pElapsed < elapsedMinutes) elapsedMinutes = pElapsed;
+    }
+  }
+
+  const hasAnyParamValue = Array.isArray(rawParams) && rawParams.some((p) => {
+    if (typeof p === 'string') return false;
+    const v = p?.value;
+    return v !== null && v !== undefined && v !== '' && v !== 'NA' && !isNaN(Number(v));
+  });
+
+  // Mark site offline if no data received in the last 15 minutes
+  const isSilent15 = elapsedMinutes >= 15;
+  const isSiteOffline =
+    s.enabled === false ||
+    s.running === false ||
+    !hasAnyParamValue ||
+    s.connectivity === 'grey' ||
+    s.signal === 'grey' ||
+    isSilent15;
+
+  const isDelayed15 = false;
+
+  const effectiveConnectivity = isSiteOffline
+    ? 'grey'
+    : isDelayed15
+    ? 'delay'
+    : 'live';
 
   const normalizedParams = rawParams.map((p, idx) => {
     const isString = typeof p === 'string';
@@ -63,10 +120,10 @@ function normalizeSite(s) {
       !isNaN(Number(val));
 
     let paramSignal = !isString ? p?.signal : 'grey';
-    if (hasValue) {
-      if (!paramSignal || paramSignal === 'grey') {
-        paramSignal = gradeParameter({ ...(isString ? {} : p), key: k, value: Number(val) });
-      }
+    if (isSiteOffline) {
+      paramSignal = 'grey';
+    } else if (hasValue) {
+      paramSignal = gradeParameter({ ...(isString ? {} : p), key: k, value: Number(val) });
     } else {
       paramSignal = 'grey';
     }
@@ -79,14 +136,17 @@ function normalizeSite(s) {
       unit: (!isString && p?.unit) ? p.unit : '',
       value: hasValue ? Number(val) : null,
       signal: paramSignal,
-      hasReceivedData: hasValue,
+      hasReceivedData: hasValue && !isSiteOffline,
     };
   });
 
-  const effectiveSignal = rollup(normalizedParams, s.connectivity, s.enabled);
+  const effectiveSignal = isSiteOffline
+    ? 'grey'
+    : rollup(normalizedParams, effectiveConnectivity, s.enabled);
 
   return {
     ...s,
+    connectivity: effectiveConnectivity,
     signal: effectiveSignal,
     params: normalizedParams,
   };
@@ -297,11 +357,7 @@ export function DataProvider({ children }) {
               const nextVal = isNA ? null : Number(r.value);
               let nextSig = 'grey';
               if (!isNA) {
-                if (r.signal && r.signal !== 'grey') {
-                  nextSig = r.signal;
-                } else {
-                  nextSig = gradeParameter({ ...p, value: nextVal });
-                }
+                nextSig = gradeParameter({ ...p, value: nextVal });
               }
               return {
                 ...p,
@@ -555,7 +611,8 @@ export function DataProvider({ children }) {
   const divertParameterReading = async (siteId, pid, value) => {
     try {
       if (USE_REAL_BACKEND) {
-        await fetch('/api/datalogger/readings', {
+        const backendRoot = getApiBase().replace(/\/api\/portal\/?$/, '');
+        const reqInit = {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -565,7 +622,8 @@ export function DataProvider({ children }) {
             siteId,
             readings: [{ siteId, pid, value: Number(value), ts: new Date().toISOString() }],
           }),
-        });
+        };
+        await fetch(`${backendRoot}/api/datalogger/readings`, reqInit);
       } else {
         mockApi.divertReading(siteId, pid, value);
         await refreshAll();

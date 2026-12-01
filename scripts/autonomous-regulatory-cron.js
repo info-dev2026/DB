@@ -382,7 +382,7 @@ async function waitForBoundaryIfNecessary() {
   const waitMs = Math.max(0, nextBoundaryMs - Date.now());
   const waitSec = Math.round(waitMs / 1000);
 
-  if (waitSec > 0 && waitSec <= 15 * 60) {
+  if (waitSec > 0 && waitSec <= 15 * 60 + 5) {
     const pad = (n) => String(n).padStart(2, '0');
     console.log(`⏳ Current time is ${pad(ist.getUTCHours())}:${pad(minutes)}:${pad(seconds)} IST.`);
     console.log(`⏳ Waiting ${waitSec}s until exact 15-minute boundary to guarantee CPCB acceptance...`);
@@ -835,6 +835,12 @@ if (require.main === module) {
   const isNow = process.argv.includes('--now') || process.argv.includes('--immediate');
 
   if (isLoop) {
+    process.on('unhandledRejection', (err) => {
+      console.error('⚠️ Unhandled rejection in daemon (continuing):', err && err.message ? err.message : err);
+    });
+    process.on('uncaughtException', (err) => {
+      console.error('⚠️ Uncaught exception in daemon (continuing):', err && err.message ? err.message : err);
+    });
     (async () => {
       console.log('🔄 Running in continuous 24/7 background daemon mode...');
       while (true) {

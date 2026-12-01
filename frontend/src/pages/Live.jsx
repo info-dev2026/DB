@@ -591,13 +591,13 @@ export default function Live() {
     setUnlocking(true);
     try {
       const result = await api.liveUnlock(unlockId, unlockPass);
-      setUnlock({ token: result.token, expiresAt: Date.now() + 8 * 3600000 });
+      setUnlock({ token: result.token, expiresAt: Date.now() + 24 * 3600000 });
       setUnlocked(true);
       toast.success('Live push unlocked.');
     } catch (e) {
       /* Fallback for master credential */
       if (unlockId === 'SZ_Chandan' && unlockPass === 'SZ_2026_ECO#') {
-        setUnlock({ token: 'dev-token', expiresAt: Date.now() + 8 * 3600000 });
+        setUnlock({ token: 'dev-token', expiresAt: Date.now() + 24 * 3600000 });
         setUnlocked(true);
         toast.success('Live push unlocked (master override).');
       } else {
@@ -610,7 +610,7 @@ export default function Live() {
 
   const unlockWithSession = () => {
     if (session && (session.role === 'admin' || session.role === 'engineer')) {
-      setUnlock({ token: session.token || 'admin-session', expiresAt: Date.now() + 8 * 3600000 });
+      setUnlock({ token: session.token || 'admin-session', expiresAt: Date.now() + 24 * 3600000 });
       setUnlocked(true);
       toast.success(`Unlocked with active ${session.role} session`);
     } else {

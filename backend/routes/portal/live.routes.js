@@ -200,21 +200,20 @@ function normalizePublicKey(pemString) {
    Format: YYYY-MM-DD HH:MM:SS
    ------------------------------------------------------------ */
 function formatIstTimestamp(dateObj = new Date(), isAligned = true) {
-  // Convert to IST (UTC+05:30)
-  const utc = dateObj.getTime() + dateObj.getTimezoneOffset() * 60000;
-  const ist = new Date(utc + 5.5 * 3600000);
+  // Always derive Indian Standard Time (UTC+05:30) independently of machine timezone
+  const ist = new Date(dateObj.getTime() + 5.5 * 3600000);
 
   const pad = (n) => String(n).padStart(2, '0');
-  const yyyy = ist.getFullYear();
-  const mm = pad(ist.getMonth() + 1);
-  const dd = pad(ist.getDate());
-  const hh = pad(ist.getHours());
+  const yyyy = ist.getUTCFullYear();
+  const mm = pad(ist.getUTCMonth() + 1);
+  const dd = pad(ist.getUTCDate());
+  const hh = pad(ist.getUTCHours());
   if (isAligned) {
-    const mi = pad(Math.floor(ist.getMinutes() / 15) * 15);
+    const mi = pad(Math.floor(ist.getUTCMinutes() / 15) * 15);
     return `${yyyy}-${mm}-${dd} ${hh}:${mi}:00`;
   }
-  const mi = pad(ist.getMinutes());
-  const ss = pad(ist.getSeconds());
+  const mi = pad(ist.getUTCMinutes());
+  const ss = pad(ist.getUTCSeconds());
 
   return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
 }

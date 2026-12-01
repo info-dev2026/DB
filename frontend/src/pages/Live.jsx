@@ -61,6 +61,15 @@ const BOARDS = [
 
 const UNLOCK_KEY = 'sz_live_unlock';
 const BOARD_CREDS_KEY = 'sz_live_board_creds';
+const DUST_FALLBACK_PUBLIC_PEM = `-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoaOAesn7+SuoZ3uUi0v0
+P+x8ofODKzbYtTdSrjDULNhCuejpI23sUnkngFGXxtKDUkdpLGG440xH7CfGpt7a
+bCK4S+8J5NDNXbpmeNZwrDYuKBqGHKHCR+hEwIz02U2Solo5JV08wLnt54EQlcvj
+n3YC+fHlu4XcFX25tdzJ6ZfUCvlyNZcFJRDhZWF3qWrKUR+7KHma04wmWMwb4VKo
+C3VlJJmYA8iDcbJ+eO1SRYGtg140zLwlzpOQygffVJS+euXY6551sGBRquNOqOZx
+UJAthygjB1xHGr/E7JCj7Vcc6cs62wpEzuRsTruGQ0CGFD8ZrmM9eVTFVUxroy6K
+4wIDAQAB
+-----END PUBLIC KEY-----`;
 
 /* ---------- Unlock session helpers ---------- */
 function getUnlock() {
@@ -677,6 +686,8 @@ export default function Live() {
           ...d,
           stationId: d.stationId || d.siteId || '',
           deviceId: d.deviceId?.trim() || (isDustCurrent ? (d.stationId || d.siteId || '') : (d.deviceId || '')),
+          publicKeyPem: d.publicKeyPem?.trim() ? d.publicKeyPem : (isDustCurrent ? DUST_FALLBACK_PUBLIC_PEM : d.publicKeyPem),
+          publicKeyFileName: d.publicKeyFileName || (isDustCurrent ? 'Public.pem' : ''),
           serialNumber: dustMetaPayload.serialNumber,
           latitude: dustMetaPayload.latitude,
           longitude: dustMetaPayload.longitude,
@@ -1193,8 +1204,8 @@ export default function Live() {
         serialNumber: draft.serialNumber || '',
         latitude: draft.latitude !== undefined && draft.latitude !== '' ? Number(draft.latitude) : (selectedSite.lat != null ? Number(selectedSite.lat) : undefined),
         longitude: draft.longitude !== undefined && draft.longitude !== '' ? Number(draft.longitude) : (selectedSite.lng != null ? Number(selectedSite.lng) : undefined),
-        publicKeyPem: draft.publicKeyPem,
-        publicKeyFileName: draft.publicKeyFileName,
+        publicKeyPem: draft.publicKeyPem?.trim() ? draft.publicKeyPem : (isDust ? DUST_FALLBACK_PUBLIC_PEM : draft.publicKeyPem),
+        publicKeyFileName: draft.publicKeyFileName || (isDust ? 'Public.pem' : ''),
         payloadMode: draft.payloadMode,
         parameters: paramDetails,
         paramUnits: draft.paramUnits || {},
@@ -1570,8 +1581,8 @@ export default function Live() {
         serialNumber: draft.serialNumber || '',
         latitude: draft.latitude !== undefined && draft.latitude !== '' ? Number(draft.latitude) : (selectedSite.lat != null ? Number(selectedSite.lat) : undefined),
         longitude: draft.longitude !== undefined && draft.longitude !== '' ? Number(draft.longitude) : (selectedSite.lng != null ? Number(selectedSite.lng) : undefined),
-        publicKeyPem: draft.publicKeyPem,
-        publicKeyFileName: draft.publicKeyFileName,
+        publicKeyPem: draft.publicKeyPem?.trim() ? draft.publicKeyPem : (isDustBoard ? DUST_FALLBACK_PUBLIC_PEM : draft.publicKeyPem),
+        publicKeyFileName: draft.publicKeyFileName || (isDustBoard ? 'Public.pem' : ''),
         payloadMode: draft.payloadMode,
         parameters: paramDetails,
         paramUnits: draft.paramUnits || {},

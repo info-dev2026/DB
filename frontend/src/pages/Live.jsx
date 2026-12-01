@@ -170,12 +170,28 @@ function cleanParamTokens(tokens) {
   return cleaned;
 }
 
+function normalizeParamKeys(list) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const item of list) {
+    const k = typeof item === 'object' && item !== null ? (item.key || item.name || item.pid || '') : String(item || '');
+    const clean = k.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
 /* CPCB default measurement units for Live page transmission (respects site originalUnit if provided) */
 function getDefaultUnitForParam(paramKey, originalUnit) {
   if (originalUnit && typeof originalUnit === 'string' && originalUnit.trim()) {
     return originalUnit.trim();
   }
-  const norm = (paramKey || '').toLowerCase();
+  const keyStr = typeof paramKey === 'object' && paramKey !== null ? (paramKey.key || paramKey.name || paramKey.pid || '') : String(paramKey || '');
+  const norm = keyStr.toLowerCase();
   if (norm === 'pm2.5' || norm === 'pm25' || norm === 'pm10' || norm.includes('pm2') || norm.includes('pm10') || norm.includes('pm 2') || norm.includes('pm 10')) {
     return 'ug/m³';
   }
@@ -393,9 +409,10 @@ export default function Live() {
     const saved = allCreds[key] || allCreds[selectedSite.id + '|' + selectedBoard.code] || emptyCreds();
     const siteParams = (selectedSite.params || []).map((p) => p.key);
 
+    const savedParams = normalizeParamKeys(saved.parameters);
     const initialParams =
-      saved.parameters && saved.parameters.length
-        ? saved.parameters
+      savedParams.length
+        ? savedParams
         : siteParams;
 
     const initialApiUrl =
@@ -449,7 +466,7 @@ export default function Live() {
               longitude: dbLng !== '' ? dbLng : prev.longitude,
               publicKeyPem: found.publicKeyPem !== undefined ? found.publicKeyPem : prev.publicKeyPem,
               publicKeyFileName: found.publicKeyFileName !== undefined ? found.publicKeyFileName : prev.publicKeyFileName,
-              parameters: found.parameters && found.parameters.length ? found.parameters : prev.parameters,
+              parameters: found.parameters && found.parameters.length ? normalizeParamKeys(found.parameters) : prev.parameters,
               paramUnits: found.paramUnits ? { ...(prev.paramUnits || {}), ...found.paramUnits } : prev.paramUnits,
               paramTokens: cleanParamTokens(found.paramTokens || found.param_tokens || prev.paramTokens),
               autoPush: found.autoPush !== undefined ? Boolean(found.autoPush) : prev.autoPush,
@@ -483,7 +500,7 @@ export default function Live() {
               tokenId: res.config.tokenId !== undefined ? res.config.tokenId : prev.tokenId,
               publicKeyPem: res.config.publicKeyPem !== undefined ? res.config.publicKeyPem : prev.publicKeyPem,
               publicKeyFileName: res.config.publicKeyFileName !== undefined ? res.config.publicKeyFileName : prev.publicKeyFileName,
-              parameters: res.config.parameters && res.config.parameters.length ? res.config.parameters : prev.parameters,
+              parameters: res.config.parameters && res.config.parameters.length ? normalizeParamKeys(res.config.parameters) : prev.parameters,
               paramUnits: res.config.paramUnits ? { ...(prev.paramUnits || {}), ...res.config.paramUnits } : prev.paramUnits,
               paramTokens: cleanParamTokens(res.config.paramTokens || res.config.param_tokens || prev.paramTokens),
               autoPush: res.config.autoPush !== undefined ? Boolean(res.config.autoPush) : prev.autoPush,
@@ -1056,7 +1073,7 @@ export default function Live() {
         siteId: dbMatch.siteId || dbMatch.stationId || saved.siteId || '',
         siteUserId: dbMatch.siteUserId || saved.siteUserId || '',
         password: dbMatch.password || saved.password || '',
-        parameters: dbMatch.parameters && dbMatch.parameters.length ? dbMatch.parameters : saved.parameters,
+        parameters: dbMatch.parameters && dbMatch.parameters.length ? normalizeParamKeys(dbMatch.parameters) : normalizeParamKeys(saved.parameters),
         paramUnits: dbMatch.paramUnits || saved.paramUnits || {},
         autoPush: dbMatch.autoPush !== undefined ? Boolean(dbMatch.autoPush) : saved.autoPush,
         intervalMinutes: dbMatch.intervalMinutes || saved.intervalMinutes || 15,
@@ -4357,7 +4374,7 @@ export default function Live() {
 
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, color: 'var(--ink-2)', paddingTop: 8, borderTop: '1px solid var(--border)' }}>
                     <span>
-                      <b>Telemetry Parameters:</b> {draft.parameters.join(', ') || 'All active parameters'}
+                      <b>Telemetry Parameters:</b> {normalizeParamKeys(draft.parameters).join(', ') || 'All active parameters'}
                     </span>
                     <span style={{ fontWeight: 600, color: isMultiReadyToPush ? 'var(--st-green)' : 'var(--st-orange)' }}>
                       {isMultiReadyToPush
@@ -4393,9 +4410,9 @@ export default function Live() {
                         fontSize: 13,
                       }}
                     >
-                      {draft.parameters
+                      {normalizeParamKeys(draft.parameters)
                         .map((k) => {
-                          const found = (selectedSite.params || []).find((p) => p.key === k);
+                          const found = (selectedSite.params || []).find((p) => p.key === k || p.pid === k || p.name === k);
                           const customUnit = draft.paramUnits && draft.paramUnits[k];
                           const defaultUnit = getDefaultUnitForParam(k, found?.unit);
                           const u = (customUnit !== undefined && customUnit !== '') ? customUnit : defaultUnit;

@@ -69,7 +69,7 @@ function postToRegulatoryBoard(targetUrl, headers, postData, timeoutMs = 25000) 
           let json = null;
           try {
             json = JSON.parse(rawData);
-          } catch {}
+          } catch { }
           resolve({
             ok: res.statusCode >= 200 && res.statusCode < 300,
             status: res.statusCode,
@@ -135,7 +135,7 @@ function postViaIndiaEdgeGateway(payload, timeoutMs = 30000) {
           let json = null;
           try {
             json = JSON.parse(rawData);
-          } catch {}
+          } catch { }
           resolve({
             ok: res.statusCode >= 200 && res.statusCode < 300,
             status: res.statusCode,
@@ -286,7 +286,7 @@ function resolveCpcbUnit(normKey, rawUnit) {
     if (/ug\/m|µg\/m/i.test(u)) return u;
     if (/ppm/i.test(u)) return 'ppm';
     if (u.toLowerCase().includes('m3/h')) return 'm3/hr';
-    if (u.toLowerCase() === 'mg/l') return 'mg/l';
+    if (u.toLowerCase() === 'mg/l') return u;
     if (u.toLowerCase() === 'ph') return 'pH';
     return u;
   }
@@ -595,7 +595,7 @@ async function runAutonomousCycle() {
 
     if (configs.length === 0) {
       console.log('ℹ️ No active board configurations found.');
-      await pool.end().catch(() => {});
+      await pool.end().catch(() => { });
       return { total: 0, successful: 0, failed: 0 };
     }
 
@@ -763,74 +763,74 @@ async function runAutonomousCycle() {
 
             const standardPayload = boardCode === 'DUST'
               ? {
-                  Siteid: stId,
-                  SiteId: stId,
-                  siteId: stId,
-                  siteid: stId,
-                  site_id: stId,
-                  Stationid: stId,
-                  StationId: stId,
-                  stationId: stId,
-                  station_id: stId,
-                  Deviceid: dvId,
-                  DeviceId: dvId,
-                  deviceId: dvId,
-                  device_id: dvId,
-                  Token: tkId,
-                  token: tkId,
-                  TokenKey: tkId,
-                  tokenKey: tkId,
-                  siteIntegrationKey: tkId,
-                  SiteIntegrationKey: tkId,
-                  PM10: String(pm10V),
-                  pm10: String(pm10V),
-                  PM25: String(pm25V),
-                  pm25: String(pm25V),
-                  'PM2.5': String(pm25V),
-                  'pm2.5': String(pm25V),
-                  ...(tempObj ? { Temperature: String(tempObj.value), temperature: String(tempObj.value) } : {}),
-                  ...(humObj ? { Humidity: String(humObj.value), humidity: String(humObj.value) } : {}),
-                  deviceLatitude: String(siteLat),
-                  deviceLongitude: String(siteLng),
-                  DeviceLatitude: String(siteLat),
-                  DeviceLongitude: String(siteLng),
-                  Latitude: String(siteLat),
-                  Longitude: String(siteLng),
-                  latitude: String(siteLat),
-                  longitude: String(siteLng),
-                  deviceSerialNo: alphaSerial,
-                  DeviceSerialNo: alphaSerial,
-                  SerialNo: alphaSerial,
-                  serialNumber: rawSerial,
-                  data: [
-                    {
-                      stationId: stId,
-                      device_data: [
-                        {
-                          deviceId: dvId,
-                          params: group.params,
-                        },
-                      ],
-                      latitude: siteLat,
-                      longitude: siteLng,
-                    },
-                  ],
-                }
+                Siteid: stId,
+                SiteId: stId,
+                siteId: stId,
+                siteid: stId,
+                site_id: stId,
+                Stationid: stId,
+                StationId: stId,
+                stationId: stId,
+                station_id: stId,
+                Deviceid: dvId,
+                DeviceId: dvId,
+                deviceId: dvId,
+                device_id: dvId,
+                Token: tkId,
+                token: tkId,
+                TokenKey: tkId,
+                tokenKey: tkId,
+                siteIntegrationKey: tkId,
+                SiteIntegrationKey: tkId,
+                PM10: String(pm10V),
+                pm10: String(pm10V),
+                PM25: String(pm25V),
+                pm25: String(pm25V),
+                'PM2.5': String(pm25V),
+                'pm2.5': String(pm25V),
+                ...(tempObj ? { Temperature: String(tempObj.value), temperature: String(tempObj.value) } : {}),
+                ...(humObj ? { Humidity: String(humObj.value), humidity: String(humObj.value) } : {}),
+                deviceLatitude: String(siteLat),
+                deviceLongitude: String(siteLng),
+                DeviceLatitude: String(siteLat),
+                DeviceLongitude: String(siteLng),
+                Latitude: String(siteLat),
+                Longitude: String(siteLng),
+                latitude: String(siteLat),
+                longitude: String(siteLng),
+                deviceSerialNo: alphaSerial,
+                DeviceSerialNo: alphaSerial,
+                SerialNo: alphaSerial,
+                serialNumber: rawSerial,
+                data: [
+                  {
+                    stationId: stId,
+                    device_data: [
+                      {
+                        deviceId: dvId,
+                        params: group.params,
+                      },
+                    ],
+                    latitude: siteLat,
+                    longitude: siteLng,
+                  },
+                ],
+              }
               : {
-                  data: [
-                    {
-                      stationId: stId,
-                      device_data: [
-                        {
-                          deviceId: dvId,
-                          params: group.params,
-                        },
-                      ],
-                      latitude: siteLat,
-                      longitude: siteLng,
-                    },
-                  ],
-                };
+                data: [
+                  {
+                    stationId: stId,
+                    device_data: [
+                      {
+                        deviceId: dvId,
+                        params: group.params,
+                      },
+                    ],
+                    latitude: siteLat,
+                    longitude: siteLng,
+                  },
+                ],
+              };
 
             const startTime = Date.now();
             try {
@@ -917,9 +917,9 @@ async function runAutonomousCycle() {
               const durationMs = Date.now() - startTime;
               const cpcbStatus = res.json && (
                 res.json.status !== undefined ? res.json.status :
-                res.json.cpcbStatus !== undefined ? res.json.cpcbStatus :
-                res.json.statusCode !== undefined ? res.json.statusCode :
-                res.json.StatusCode !== undefined ? res.json.StatusCode : null
+                  res.json.cpcbStatus !== undefined ? res.json.cpcbStatus :
+                    res.json.statusCode !== undefined ? res.json.statusCode :
+                      res.json.StatusCode !== undefined ? res.json.StatusCode : null
               );
               const resStatusStr = String(res.json?.resultStatus || res.json?.ResultStatus || '').toLowerCase();
               const cpcbMsg = res.json && (res.json.msg || res.json.cpcbMsg || res.json.resultMessage || res.json.ResultMessage || res.json.message)
@@ -971,7 +971,7 @@ async function runAutonomousCycle() {
               String(combinedMsg).substring(0, 500),
               totalDuration,
               cfg.id,
-            ]).catch(() => {});
+            ]).catch(() => { });
           }
         })
       );
@@ -1002,7 +1002,7 @@ async function runAutonomousCycle() {
     return { total: configs.length, successful: successCount, failed: failCount };
   } catch (err) {
     console.error('Fatal error in autonomous cycle:', err);
-    await pool.end().catch(() => {});
+    await pool.end().catch(() => { });
     throw err;
   }
 }

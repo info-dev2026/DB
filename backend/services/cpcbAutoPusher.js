@@ -350,7 +350,7 @@ function resolveCpcbUnit(normKey, rawUnit) {
     if (/ppb/i.test(u)) return 'ppb';
     if (u.toLowerCase().includes('m3/h')) return 'm3/hr';
     if (u.toLowerCase().includes('m3/s') || u.includes('m³/s')) return 'm3/s';
-    if (u.toLowerCase() === 'mg/l') return 'mg/l';
+    if (u.toLowerCase() === 'mg/l') return u;
     if (u.toLowerCase() === 'ph') return 'pH';
     if (u === '%' || u.toLowerCase() === 'percent') return '%';
     if (u.toLowerCase().includes('deg') || u.includes('°')) return 'degC';

@@ -3242,7 +3242,7 @@ export default function Live() {
 
                                 {/* Dropdown for other units */}
                                 <select
-                                  value={['mg/m³', 'mg/m3', 'mg/Nm³', 'mg/Nm3', 'ug/m³', 'ug/m3', 'ppm', 'mg/l', 'pH', '%', 'm3/hr', 'degC'].includes(activeUnit) ? activeUnit : 'custom'}
+                                  value={['mg/m³', 'mg/m3', 'mg/Nm³', 'mg/Nm3', 'ug/m³', 'ug/m3', 'ppm', 'mg/L', 'mg/l', 'pH', '%', 'm3/hr', 'degC'].includes(activeUnit) ? activeUnit : 'custom'}
                                   onChange={(e) => {
                                     const val = e.target.value;
                                     if (val !== 'custom') {
@@ -3267,6 +3267,7 @@ export default function Live() {
                                   <option value="ug/m³">ug/m³</option>
                                   <option value="ug/m3">ug/m3</option>
                                   <option value="ppm">ppm</option>
+                                  <option value="mg/L">mg/L</option>
                                   <option value="mg/l">mg/l</option>
                                   <option value="pH">pH</option>
                                   <option value="%">%</option>

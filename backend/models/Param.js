@@ -6,6 +6,7 @@ module.exports = (sequelize) => {
     siteCode: { type: DataTypes.STRING(50), allowNull: false, field: 'site_code' },
     key: { type: DataTypes.STRING(50), allowNull: false },
     name: { type: DataTypes.STRING(150), defaultValue: null },
+    stationName: { type: DataTypes.STRING(150), defaultValue: null, field: 'station_name' },
     pid: { type: DataTypes.STRING(100), allowNull: false },
     unit: { type: DataTypes.STRING(50), defaultValue: '' },
     limit: { type: DataTypes.DECIMAL(15, 4), allowNull: false },

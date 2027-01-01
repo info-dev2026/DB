@@ -123,7 +123,7 @@ router.post('/divert', deviceAuth, async (req, res, next) => {
 router.get('/parameters', deviceAuth, async (req, res, next) => {
   try {
     const params = await Param.findAll({
-      attributes: ['id', 'pid', 'key', 'name', 'unit', 'limit', 'value', 'signal', 'siteCode'],
+      attributes: ['id', 'pid', 'key', 'name', 'stationName', 'unit', 'limit', 'value', 'signal', 'siteCode'],
       order: [['pid', 'ASC']],
     });
 
@@ -134,6 +134,7 @@ router.get('/parameters', deviceAuth, async (req, res, next) => {
         pid: p.pid,
         key: p.key,
         name: p.name || p.key,
+        stationName: p.stationName || null,
         unit: p.unit,
         limit: p.limit,
         currentValue: p.value,
@@ -170,6 +171,7 @@ router.get('/schema/:siteId', deviceAuth, async (req, res, next) => {
         pid: p.pid,
         key: p.key,
         name: p.name || p.key,
+        stationName: p.stationName || null,
         unit: p.unit,
         limit: p.limit,
         currentValue: p.value,

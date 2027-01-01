@@ -294,6 +294,7 @@ function normalizeParamKey(key) {
   if (k === 'pm10' || k === 'pm_10' || k.includes('pm10') || k.includes('pm 10')) return 'pm10';
   if (k === 'pm' || k.includes('particulate') || k.includes('dust') || k.includes('spm') || k.includes('stack')) return 'pm';
   if (k.includes('so2') || k.includes('sox') || k.includes('sulfur') || k.includes('sulphur')) return 'so2';
+  if (k === 'no' || k === 'nitric oxide') return 'no';
   if (k.includes('nox') || k.includes('no2') || k.includes('nitrogen')) return 'nox';
   if (k === 'co') return 'co';
   if (k === 'co2') return 'co2';
@@ -316,7 +317,7 @@ function resolveCpcbUnit(normKey, rawUnit) {
     const isConcUnit = /mg\/m|ug\/m|µg\/m|mg\/nm|ppm|ppb/.test(uLow);
     const isFlowUnit = (/m3\/|m³\//.test(uLow) || /l\/s|l\/h|kl\//.test(uLow) || uLow === 'mld') && !isConcUnit;
     if (normKey === 'flow' && isConcUnit) return 'm3/hr';
-    if (['pm', 'so2', 'nox', 'co', 'co2'].includes(normKey) && isFlowUnit) {
+    if (['pm', 'so2', 'nox', 'no', 'co', 'co2'].includes(normKey) && isFlowUnit) {
       return normKey === 'pm' ? 'mg/m³' : 'mg/Nm³';
     }
     // Prioritize exact user-specified / registered unit:
@@ -335,7 +336,7 @@ function resolveCpcbUnit(normKey, rawUnit) {
   }
   if (normKey === 'pm2.5' || normKey === 'pm10') return 'ug/m³';
   if (normKey === 'pm') return 'mg/m³'; // Default PM to mg/m³ as registered on CPCB portal
-  if (normKey === 'so2' || normKey === 'nox' || normKey === 'co') return 'mg/Nm³';
+  if (normKey === 'so2' || normKey === 'nox' || normKey === 'no' || normKey === 'co') return 'mg/Nm³';
   if (normKey === 'cod' || normKey === 'bod' || normKey === 'tss') return 'mg/l';
   if (normKey === 'ph') return 'pH';
   if (normKey === 'flow') return 'm3/hr';

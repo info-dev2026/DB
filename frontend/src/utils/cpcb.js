@@ -4,6 +4,7 @@ export const PARAMS = {
   PM:          { pid: 'P-PM',   unit: 'mg/m³',  limit: 50,  dev: 60,  type: 'stack', label: 'Particulate Matter' },
   SOX:         { pid: 'P-SOX',  unit: 'mg/Nm³', limit: 200, dev: 25,  type: 'stack', label: 'Sulphur Dioxide' },
   NOx:         { pid: 'P-NOX',  unit: 'mg/Nm³', limit: 300, dev: 25,  type: 'stack', label: 'Oxides of Nitrogen' },
+  NO:          { pid: 'P-NO',   unit: 'mg/Nm³', limit: 300, dev: 25,  type: 'stack', label: 'Nitric Oxide' },
   CO:          { pid: 'P-CO',   unit: 'mg/Nm³', limit: 100, dev: 25,  type: 'stack', label: 'Carbon Monoxide' },
   Flow:        { pid: 'P-FLOW', unit: 'm³/s',   limit: 5,   dev: 50,  type: 'stack', label: 'Stack Flow' },
   Temperature: { pid: 'P-TEMP', unit: '°C',     limit: 180, dev: 40,  type: 'stack', label: 'Temperature' },
@@ -678,6 +679,169 @@ export function setCustomParamName(siteId, pid, name) {
     }
     localStorage.setItem('sz_custom_param_names', JSON.stringify(map));
   } catch {}
+}
+
+/* ---------- Analyzer Station helpers (multi gas analyzer support) ---------- */
+const STATION_NAMES_KEY = 'sz_custom_param_stations';
+const STATION_NAME_SEP = ' — ';
+
+export function getCustomParamStation(siteId, pid) {
+  if (typeof window === 'undefined' || !pid) return null;
+  try {
+    const raw = localStorage.getItem(STATION_NAMES_KEY);
+    if (raw) {
+      const map = JSON.parse(raw);
+      if (typeof map === 'object' && map !== null) {
+        if (siteId && map[`${siteId}:${pid}`]) return map[`${siteId}:${pid}`];
+        if (map[pid]) return map[pid];
+      }
+    }
+  } catch {}
+  return null;
+}
+
+export function setCustomParamStation(siteId, pid, stationName) {
+  if (typeof window === 'undefined' || !pid) return;
+  try {
+    const raw = localStorage.getItem(STATION_NAMES_KEY);
+    const map = raw ? JSON.parse(raw) : {};
+    const siteKey = siteId ? `${siteId}:${pid}` : null;
+    if (stationName && String(stationName).trim()) {
+      const val = String(stationName).trim();
+      if (siteKey) map[siteKey] = val;
+      else map[pid] = val;
+    } else {
+      if (siteKey) delete map[siteKey];
+      delete map[pid];
+    }
+    localStorage.setItem(STATION_NAMES_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function clearCustomParamStations(siteId) {
+  if (typeof window === 'undefined' || !siteId) return;
+  try {
+    const raw = localStorage.getItem(STATION_NAMES_KEY);
+    if (!raw) return;
+    const map = JSON.parse(raw);
+    const prefix = `${siteId}:`;
+    Object.keys(map).forEach((k) => {
+      if (k.startsWith(prefix)) delete map[k];
+    });
+    localStorage.setItem(STATION_NAMES_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function resolveStationName(param, site) {
+  if (!param) return null;
+  const explicit = param.stationName || param.station_name || param.station;
+  if (explicit && String(explicit).trim()) return String(explicit).trim();
+
+  const siteId = site?.id || site?.siteCode;
+  const stored = getCustomParamStation(siteId, param.pid);
+  if (stored) return stored;
+
+  // Fallback: detect encoded "Station Name — Param Label" format so grouping
+  // stays intact even across devices when connected to a backend without station_name column
+  const rawName = param.name ? String(param.name).trim() : '';
+  if (rawName.includes(STATION_NAME_SEP)) {
+    const [prefix] = rawName.split(STATION_NAME_SEP);
+    if (prefix && prefix.trim()) return prefix.trim();
+  }
+  return null;
+}
+
+export function stripStationPrefix(paramName, stationName, fallbackKey = '') {
+  const raw = paramName ? String(paramName).trim() : '';
+  if (!raw) return displayParamKey(fallbackKey);
+  if (!stationName) return raw;
+  const st = String(stationName).trim();
+  if (!st) return raw;
+
+  const escaped = st.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const stripped = raw.replace(new RegExp(`^${escaped}\\s*(?:—|-|:|::)\\s*`, 'i'), '').trim();
+  return stripped || displayParamKey(fallbackKey) || raw;
+}
+
+export function buildStationParamName(stationName, channelLabel, key) {
+  const cleanKey = displayParamKey(key || 'PM');
+  const st = stationName ? String(stationName).trim() : '';
+  const ch = channelLabel ? String(channelLabel).trim() : '';
+  if (!st) return ch || cleanKey;
+  const baseLabel = ch ? stripStationPrefix(ch, st, cleanKey) : cleanKey;
+  return `${st}${STATION_NAME_SEP}${baseLabel || cleanKey}`;
+}
+
+export function getStationIcon(stationName = '', deviceType = '') {
+  const s = `${stationName} ${deviceType}`.toLowerCase();
+  if (s.includes('gas') || s.includes('sox') || s.includes('so2') || s.includes('nox') || s.includes('flue') || s.includes('boiler') || s.includes('kiln') || s.includes('dg') || s.includes('cems')) return '💨';
+  if (s.includes('water') || s.includes('etp') || s.includes('stp') || s.includes('effluent')) return '💧';
+  if (s.includes('flow') || s.includes('fm')) return '🌊';
+  if (s.includes('aaqms') || s.includes('ambient') || s.includes('air quality')) return '🌐';
+  if (s.includes('pm') || s.includes('dust') || s.includes('opacity')) return '🌫️';
+  return '📟';
+}
+
+export function groupParamsByStation(params = [], site = null) {
+  const list = Array.isArray(params) ? params : [];
+  const hasNamedStations = list.some((p) => Boolean(resolveStationName(p, site)));
+
+  if (!hasNamedStations) {
+    return {
+      hasNamedStations: false,
+      groups: list.length
+        ? [{
+            name: site?.deviceType || 'Parameters',
+            isNamed: false,
+            icon: getStationIcon(site?.name, site?.deviceType),
+            params: list,
+            signal: rollup(list, site?.connectivity || 'live', site?.enabled),
+          }]
+        : [],
+    };
+  }
+
+  const map = new Map();
+  list.forEach((p) => {
+    const sName = resolveStationName(p, site) || 'General Parameters';
+    const isNamed = Boolean(resolveStationName(p, site));
+    if (!map.has(sName)) {
+      map.set(sName, {
+        name: sName,
+        isNamed,
+        icon: isNamed ? getStationIcon(sName, site?.deviceType) : '📟',
+        params: [],
+      });
+    }
+    map.get(sName).params.push(p);
+  });
+
+  const groups = Array.from(map.values()).map((g) => ({
+    ...g,
+    signal: rollup(g.params, site?.connectivity || 'live', site?.enabled),
+  }));
+
+  return { hasNamedStations: true, groups };
+}
+
+export function getStationParamDisplayLabel(param, site) {
+  const st = resolveStationName(param, site);
+  const rawName = param?.name ? String(param.name).replace(/\bSO2\b/gi, 'SOX').replace(/SO₂/g, 'SOX') : displayParamKey(param?.key);
+  if (!st) return rawName;
+  const short = stripStationPrefix(rawName, st, param?.key);
+  return `${st} · ${short}`;
+}
+
+export function generateParamIdFromStation(stationName, key = 'PM', existingPids = new Set()) {
+  const base = generateParamIdFromStack(stationName, key);
+  let candidate = base;
+  let counter = 2;
+  const upperSet = new Set(Array.from(existingPids || []).map((x) => String(x || '').toUpperCase()));
+  while (upperSet.has(candidate.toUpperCase())) {
+    candidate = `${base}-${counter}`;
+    counter++;
+  }
+  return candidate;
 }
 
 // Auto-load on script load

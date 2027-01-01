@@ -37,7 +37,8 @@ export default function Dashboard() {
         if (filter !== 'all' && s.signal !== filter) return false;
         if (query) {
           const q = query.toLowerCase();
-          return (s.name + s.id + (s.sector || '') + (s.loc || '')).toLowerCase().includes(q);
+          const stationMatch = (s.params || []).some((p) => (p.stationName || '').toLowerCase().includes(q));
+          return (s.name + s.id + (s.sector || '') + (s.loc || '')).toLowerCase().includes(q) || stationMatch;
         }
         return true;
       })
@@ -214,7 +215,9 @@ export default function Dashboard() {
                 <div className="station-col station-params-col" style={{ minWidth: 260, flex: 2 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span className="station-lbl">
-                      Live Parameters ({s.params?.length || 0})
+                      {s.hasNamedStations && Array.isArray(s.stations)
+                        ? `${s.stations.length} Stations · ${s.params?.length || 0} Params`
+                        : `Live Parameters (${s.params?.length || 0})`}
                     </span>
                     <span className="station-meta-time mono" style={{ fontSize: 10.5, color: 'var(--ink-4)' }}>
                       {s.lastData || 'No data'}
@@ -452,6 +455,14 @@ function SiteCard({ site, onClick }) {
               <span className="mono">{site.id}</span>
               <span className="sep">·</span>
               <span>{site.sector || '—'}</span>
+              {site.hasNamedStations && Array.isArray(site.stations) && (
+                <>
+                  <span className="sep">·</span>
+                  <span style={{ color: 'var(--primary)', fontWeight: 600 }}>
+                    {site.stations.length} station{site.stations.length === 1 ? '' : 's'}
+                  </span>
+                </>
+              )}
             </div>
           </div>
           <span className="status-pill">

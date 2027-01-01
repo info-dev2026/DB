@@ -124,7 +124,8 @@ export default function Sites() {
           (s.sector || '').toLowerCase().includes(ql) ||
           (s.loc || '').toLowerCase().includes(ql) ||
           (s.spcb || '').toLowerCase().includes(ql) ||
-          (s.contact || '').toLowerCase().includes(ql)
+          (s.contact || '').toLowerCase().includes(ql) ||
+          (s.params || []).some((p) => (p.stationName || '').toLowerCase().includes(ql))
       );
     }
 
@@ -819,6 +820,14 @@ export default function Sites() {
                           <span className="mono" style={{ fontWeight: 500 }}>
                             {s.params?.length || 0} params
                           </span>
+                          {s.hasNamedStations && Array.isArray(s.stations) && (
+                            <span
+                              style={{ fontSize: 10, color: 'var(--primary)', fontWeight: 600 }}
+                              title={s.stations.map((st) => `${st.name} (${st.params.length})`).join(', ')}
+                            >
+                              {s.stations.length} station{s.stations.length === 1 ? '' : 's'}
+                            </span>
+                          )}
                           <div className="param-preview-dots">
                             {(s.params || []).slice(0, 6).map((p, i) => {
                               const isRec = isDataReceiving(p, s);

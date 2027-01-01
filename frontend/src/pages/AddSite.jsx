@@ -4,157 +4,17 @@ import toast from 'react-hot-toast';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import {
-  PARAMS,
   SIG_LABEL,
-  getCustomParamName,
   setCustomParamName,
+  setCustomParamStation,
   generateParamIdFromStack,
 } from '../utils/cpcb';
 import Panel from '../components/UI/Panel';
 import Modal from '../components/UI/Modal';
-
-/* ============================================================
-   Parameter row — key + custom name + manual PID + limit + +/− buttons
-   ============================================================ */
-function ParameterRow({ row, index, total, onChange, onRemove, onAdd, siteCode }) {
-  const def = PARAMS[row.key] || {};
-
-  return (
-    <div
-      style={{
-        display: 'grid',
-        gridTemplateColumns: '60px 1.2fr 1.3fr 1.4fr 85px 65px',
-        gap: 8,
-        alignItems: 'center',
-        padding: '10px 12px',
-        border: '1px solid var(--border)',
-        borderRadius: 10,
-        background: 'var(--surface)',
-        marginBottom: 8,
-      }}
-    >
-      <span
-        style={{
-          fontSize: 11,
-          fontWeight: 600,
-          color: 'var(--ink-3)',
-          textTransform: 'uppercase',
-          letterSpacing: '.05em',
-        }}
-      >
-        Param {index + 1}
-      </span>
-
-      <select
-        value={row.key}
-        onChange={(e) => {
-          const nextKey = e.target.value;
-          const autoPid = generateParamIdFromStack(row.name || `STACK ${index + 1}`, nextKey || 'PM', siteCode);
-          onChange({ ...row, key: nextKey, pid: autoPid });
-        }}
-        style={{
-          padding: '8px 10px',
-          border: '1px solid var(--border)',
-          borderRadius: 8,
-          background: 'var(--surface)',
-          color: 'var(--ink)',
-          fontSize: 13,
-          fontFamily: 'inherit',
-        }}
-      >
-        <option value="">— Parameter type —</option>
-        {Object.keys(PARAMS).map((k) => (
-          <option key={k} value={k}>
-            {k} — {PARAMS[k].label || k}
-          </option>
-        ))}
-      </select>
-
-      <input
-        value={row.name}
-        onChange={(e) => {
-          const nextName = e.target.value;
-          const autoPid = generateParamIdFromStack(nextName || `STACK ${index + 1}`, row.key || 'PM', siteCode);
-          onChange({ ...row, name: nextName, pid: autoPid });
-        }}
-        placeholder={
-          row.key
-            ? 'Stack Name (e.g. STACK ' + (index + 1) + ')'
-            : 'Stack Name (e.g. STACK 1)'
-        }
-        title="Declare the Stack Name manually here"
-        style={{
-          padding: '8px 10px',
-          border: '1px solid var(--border)',
-          borderRadius: 8,
-          background: 'var(--surface)',
-          color: 'var(--ink)',
-          fontSize: 13,
-          fontFamily: 'inherit',
-        }}
-      />
-
-      <input
-        value={row.pid || generateParamIdFromStack(row.name || `STACK ${index + 1}`, row.key || 'PM', siteCode)}
-        readOnly
-        placeholder="Auto PID (e.g. STACK-1-PM)"
-        title="Parameter ID auto-generated on behalf of Stack Name (Character + Number)"
-        style={{
-          padding: '8px 10px',
-          border: '1px solid var(--border)',
-          borderRadius: 8,
-          background: 'var(--surface-2)',
-          color: 'var(--primary)',
-          fontSize: 12,
-          fontFamily: 'var(--font-mono)',
-          fontWeight: 600,
-          cursor: 'default',
-        }}
-      />
-
-      <input
-        type="number"
-        step="any"
-        value={row.limit}
-        onChange={(e) => onChange({ ...row, limit: +e.target.value })}
-        placeholder="Limit"
-        style={{
-          padding: '8px 10px',
-          border: '1px solid var(--border)',
-          borderRadius: 8,
-          background: 'var(--surface)',
-          color: 'var(--ink)',
-          fontSize: 13,
-          fontFamily: 'monospace',
-        }}
-        title={def.unit ? 'Default limit ' + def.limit + ' ' + def.unit : ''}
-      />
-
-      <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end' }}>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={onAdd}
-          title="Add another parameter"
-          style={{ padding: '6px 8px', minWidth: 30 }}
-        >
-          ＋
-        </button>
-
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={onRemove}
-          disabled={total <= 1}
-          title="Remove this parameter"
-          style={{ padding: '6px 8px', minWidth: 30 }}
-        >
-          −
-        </button>
-      </div>
-    </div>
-  );
-}
+import StationBuilder, {
+  paramsToStations,
+  stationsToParams,
+} from '../components/Stations/StationBuilder';
 
 /* ============================================================
    Email row — one email input with − button
@@ -360,6 +220,14 @@ export default function AddSite() {
                       <span style={{ color: 'var(--ink-3)', fontSize: 11 }}>
                         {(s.sector || '-') + ' | ' + (s.loc || '-')}
                       </span>
+                      {s.hasNamedStations && Array.isArray(s.stations) && (
+                        <span
+                          className="station-count-pill"
+                          title={s.stations.map((st) => `${st.name} (${st.params.length})`).join(', ')}
+                        >
+                          💨 {s.stations.length} station{s.stations.length === 1 ? '' : 's'} · {s.params?.length || 0} params
+                        </span>
+                      )}
                     </td>
                     <td className="mono">{s.id}</td>
                     <td>
@@ -445,25 +313,13 @@ export default function AddSite() {
 /* ============================================================
    Site form
    ============================================================ */
-function SiteForm({ existing, sites = [], onClose, onSubmit }) {
-  const initialRows = useMemo(() => {
+function SiteForm({ existing, onClose, onSubmit }) {
+  const initialStations = useMemo(() => {
     if (existing?.params?.length) {
-      const rows = existing.params.map((p, i) => {
-        const stackName = getCustomParamName(existing.id, p.pid) || p.name || `STACK ${i + 1}`;
-        const autoPid = p.pid || generateParamIdFromStack(stackName, p.key, existing.id);
-        return {
-          key: p.key,
-          name: stackName,
-          pid: autoPid,
-          limit: p.limit ?? PARAMS[p.key]?.limit ?? 100,
-        };
-      });
-      return rows;
+      return paramsToStations(existing.params, existing);
     }
-    const defaultStackName = 'STACK 1';
-    const firstPid = generateParamIdFromStack(defaultStackName, 'PM');
-    return [{ key: '', name: defaultStackName, pid: firstPid, limit: 0 }];
-  }, [existing, sites]);
+    return [];
+  }, [existing]);
 
   /* Normalize existing emails to an array of strings */
   const initialEmails = Array.isArray(existing?.notifyEmails)
@@ -472,7 +328,7 @@ function SiteForm({ existing, sites = [], onClose, onSubmit }) {
 
   const [form, setForm] = useState({
     name: existing?.name || '',
-    deviceType: existing?.deviceType || 'Water Analyzer',
+    deviceType: existing?.deviceType || 'Gas analyzer',
     id: existing?.id || '',
     sector: existing?.sector || '',
     loc: existing?.loc || '',
@@ -485,209 +341,10 @@ function SiteForm({ existing, sites = [], onClose, onSubmit }) {
     contact: existing?.contact || '',
     phone: existing?.phone || '',
     passcode: existing?.passcode || '',
-    notifyEmails: initialEmails,                  // ← per-site alert emails
-    rows: initialRows,
+    notifyEmails: initialEmails,
+    stations: initialStations,
   });
   const [busy, setBusy] = useState(false);
-  const [appendMode, setAppendMode] = useState(false);
-
-  /* ---- Quick Station Preset Definitions ---- */
-  const PRESET_DEFS = {
-    gas: {
-      type: 'Gas analyzer',
-      label: 'Gas analyzer',
-      primaryKey: 'SO2',
-      params: [
-        { key: 'SO2', name: 'SO2', limit: 200, pidSuffix: 'SO2' },
-        { key: 'NOx', name: 'NOx', limit: 300, pidSuffix: 'NOX' },
-        { key: 'CO',  name: 'CO',  limit: 100, pidSuffix: 'CO' },
-      ],
-    },
-    water: {
-      type: 'Water analyzer',
-      label: 'Water analyzer',
-      primaryKey: 'pH',
-      params: [
-        { key: 'pH',  name: 'pH',  limit: 8.5, pidSuffix: 'PH' },
-        { key: 'BOD', name: 'BOD', limit: 30,  pidSuffix: 'BOD' },
-        { key: 'COD', name: 'COD', limit: 250, pidSuffix: 'COD' },
-        { key: 'TSS', name: 'TSS', limit: 100, pidSuffix: 'TSS' },
-      ],
-    },
-    pm: {
-      type: 'PM',
-      label: 'PM',
-      primaryKey: 'PM',
-      params: [
-        { key: 'PM', name: 'PM', limit: 50, pidSuffix: 'PM' },
-      ],
-    },
-    flow: {
-      type: 'Flow meter',
-      label: 'Flow meter',
-      primaryKey: 'Flow',
-      params: [
-        { key: 'Flow', name: 'Flow', limit: 5, pidSuffix: 'FLOW' },
-      ],
-    },
-    aaqms: {
-      type: 'AAQMS',
-      label: 'AAQMS',
-      primaryKey: 'PM2.5',
-      params: [
-        { key: 'PM2.5',       name: 'PM2.5',       limit: 60,  pidSuffix: 'PM25' },
-        { key: 'PM10',        name: 'PM10',        limit: 100, pidSuffix: 'PM10' },
-        { key: 'Temperature', name: 'Temperature', limit: 50,  pidSuffix: 'TEMP' },
-        { key: 'Humidity',    name: 'Humidity',    limit: 100, pidSuffix: 'HUM' },
-      ],
-    },
-  };
-
-  const getPresetKeyForType = (type) => {
-    const t = (type || '').toLowerCase();
-    if (t.includes('gas')) return 'gas';
-    if (t.includes('water')) return 'water';
-    if (t === 'pm') return 'pm';
-    if (t.includes('flow')) return 'flow';
-    if (t.includes('aaqms')) return 'aaqms';
-    return null;
-  };
-
-  const countInstances = (presetKey) => {
-    const def = PRESET_DEFS[presetKey];
-    if (!def) return 0;
-    return form.rows.filter((r) => r.key === def.primaryKey).length;
-  };
-
-  /* ---- Quick Station Presets ---- */
-  const applyPreset = (presetType, isAppend = false) => {
-    const def = PRESET_DEFS[presetType];
-    if (!def) return;
-
-    const defaultPresets = [
-      'Water Analyzer', 'Water Analyzer Inlet', 'Water Analyzer Outlet',
-      'Stack Emission Analyzer', 'Gas analyzer', 'Water analyzer', 'PM', 'Flow meter', 'AAQMS', 'PM Analyzer'
-    ];
-    const isDefaultName = !form.name || defaultPresets.includes(form.name);
-
-    if (!isAppend) {
-      setForm((f) => ({
-        ...f,
-        deviceType: def.type,
-        name: isDefaultName ? def.type : f.name,
-        rows: def.params.map((p, idx) => {
-          const stackName = p.name || `STACK 1`;
-          return {
-            key: p.key,
-            name: stackName,
-            pid: generateParamIdFromStack(stackName, p.key, f.id),
-            limit: p.limit,
-          };
-        }),
-      }));
-      toast.success(`Applied "${def.label}" preset with auto-generated Parameter IDs.`);
-    } else {
-      const currentCount = form.rows.filter((r) => r.key === def.primaryKey).length;
-      const nextInstance = currentCount + 1;
-      const existingRows = form.rows.filter((r) => r.key || r.pid || r.name);
-
-      const newRows = def.params.map((p) => {
-        const stackName = `${p.name} #${nextInstance}`;
-        return {
-          key: p.key,
-          name: stackName,
-          pid: generateParamIdFromStack(stackName, p.key, form.id),
-          limit: p.limit,
-        };
-      });
-
-      setForm((f) => ({
-        ...f,
-        deviceType: f.deviceType || def.type,
-        rows: [...existingRows, ...newRows],
-      }));
-      toast.success(`Added ${def.label} #${nextInstance} with auto-generated Parameter IDs.`);
-    }
-  };
-
-  /* ---- Quick Instance Tagging (e.g. Inlet, Outlet, #1, #2, #3) ---- */
-  const applyInstanceTag = (tag) => {
-    setForm((f) => {
-      const baseName = (f.name || f.deviceType || 'Analyzer')
-        .replace(/\s+(Inlet|Outlet|#\d+|\d+)$/i, '')
-        .trim();
-      const newName = `${baseName} ${tag}`;
-
-      const updatedRows = f.rows.map((r, i) => {
-        const baseParamName = (r.name || r.key || `Param ${i + 1}`)
-          .replace(/^(Inlet|Outlet|\d+|#\d+)\s+/i, '')
-          .replace(/\s+(Inlet|Outlet|#\d+|\d+)$/i, '')
-          .trim();
-        const updatedName = tag === 'Inlet' || tag === 'Outlet' ? `${tag} ${baseParamName}` : `${baseParamName} ${tag}`;
-
-        return {
-          ...r,
-          name: updatedName,
-          pid: generateParamIdFromStack(updatedName, r.key, f.id),
-        };
-      });
-
-      return {
-        ...f,
-        name: newName,
-        rows: updatedRows,
-      };
-    });
-    toast.success(`Tagged analyzer as "${tag}".`);
-  };
-
-  /* ---- Parameter row handlers ---- */
-  const updateRow = (idx, next) => {
-    setForm((f) => {
-      const rows = [...f.rows];
-      const prev = rows[idx];
-      const keyChanged = next.key && next.key !== prev.key;
-
-      // Was the previous name auto-generated (or empty)?
-      const prevAutoName =
-        !prev.name ||
-        prev.name === (prev.key ? prev.key + ' ' + (idx + 1) : '');
-
-      if (keyChanged && prevAutoName) {
-        const def = PARAMS[next.key] || {};
-        next.name = `STACK ${idx + 1}`;
-        if (!next.limit || next.limit === 0) {
-          next.limit = def.limit ?? 0;
-        }
-      }
-
-      // Auto-assign PID on behalf of Stack Name (Character + Number)
-      const stackName = next.name || `STACK ${idx + 1}`;
-      next.pid = generateParamIdFromStack(stackName, next.key || 'PM', f.id);
-
-      rows[idx] = next;
-      return { ...f, rows };
-    });
-  };
-
-  const addRow = () => {
-    setForm((f) => {
-      const stackNum = f.rows.length + 1;
-      const defaultStackName = `STACK ${stackNum}`;
-      const defaultPid = generateParamIdFromStack(defaultStackName, 'PM', f.id);
-      return {
-        ...f,
-        rows: [...f.rows, { key: '', name: defaultStackName, pid: defaultPid, limit: 0 }],
-      };
-    });
-  };
-
-  const removeRow = (idx) => {
-    setForm((f) => {
-      if (f.rows.length <= 1) return f;
-      return { ...f, rows: f.rows.filter((_, i) => i !== idx) };
-    });
-  };
 
   /* ---- Email row handlers ---- */
   const addEmailRow = () => {
@@ -715,7 +372,7 @@ function SiteForm({ existing, sites = [], onClose, onSubmit }) {
   /* ---- Submit ---- */
   const submit = async () => {
     if (!form.name.trim() || !form.id.trim()) {
-      toast.error('Station/Site name and Device ID are required.');
+      toast.error('Industry/Site name and Device ID are required.');
       return;
     }
 
@@ -730,66 +387,17 @@ function SiteForm({ existing, sites = [], onClose, onSubmit }) {
       return;
     }
 
-    const validRows = form.rows.filter(
-      (r) => r.key && r.limit !== undefined
-    );
-    if (!validRows.length) {
-      toast.error('Add at least one parameter.');
+    const built = stationsToParams(form.stations, existing?.params || []);
+    if (!built.ok) {
+      toast.error(built.error);
       return;
     }
-
+    const params = built.params;
     const siteCode = form.id.trim().toUpperCase();
 
-    // Ensure all parameters have valid PIDs derived on behalf of Stack Name (Character + Number)
-    const siteUsedPids = new Set();
-    const finalParamRows = [];
-
-    for (let i = 0; i < validRows.length; i++) {
-      const r = validRows[i];
-      let cleanPid = r.pid ? String(r.pid).trim() : '';
-      if (!cleanPid) {
-        cleanPid = generateParamIdFromStack(r.name || `STACK ${i + 1}`, r.key || 'PM', siteCode);
-      }
-      if (siteUsedPids.has(cleanPid.toUpperCase())) {
-        cleanPid = `${cleanPid}-${i + 1}`;
-      }
-      siteUsedPids.add(cleanPid.toUpperCase());
-      finalParamRows.push({ ...r, pid: cleanPid });
-    }
-
-    const params = finalParamRows.map((r, i) => {
-      const def = PARAMS[r.key] || {};
-      const customName = (r.name || '').trim();
-      const existingParam =
-        existing?.params?.find((ep) => ep.pid === r.pid || (ep.key === r.key && ep.name === customName)) ||
-        existing?.params?.[i];
-
-      if (customName) {
-        setCustomParamName(siteCode, r.pid, customName);
-      }
-
-      const hasData = Boolean(
-        existingParam?.hasReceivedData ??
-        (existingParam?.value != null && existingParam?.value !== '' && existingParam?.value !== 'NA')
-      );
-
-      return {
-        key: r.key,
-        name: customName || (r.key + ' ' + (i + 1)),
-        pid: r.pid,
-        value: hasData ? existingParam.value : null,
-        hasReceivedData: hasData,
-        unit: existingParam?.unit || def.unit || '',
-        limit: r.limit,
-        min: existingParam?.min ?? def.min ?? null,
-        history: existingParam?.history || [],
-        signal: hasData ? (existingParam?.signal || 'green') : 'grey',
-        yToday: existingParam?.yToday ?? 0,
-        y30: existingParam?.y30 ?? 0,
-        connHrs: existingParam?.connHrs ?? 0,
-        stableHrs: existingParam?.stableHrs ?? 0,
-        excStreak: existingParam?.excStreak ?? 0,
-      };
+    params.forEach((p) => {
+      if (p.name) setCustomParamName(siteCode, p.pid, p.name);
+      if (p.stationName) setCustomParamStation(siteCode, p.pid, p.stationName);
     });
 
     // Check for duplicate PIDs
@@ -862,146 +470,7 @@ function SiteForm({ existing, sites = [], onClose, onSubmit }) {
         </>
       }
     >
-      {/* ---------- Quick Station Presets ---------- */}
-      <div style={{ marginBottom: 18 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)', display: 'flex', alignItems: 'center', gap: 6 }}>
-            <span>⚡</span>
-            <span>Quick Station Configuration Presets:</span>
-            <span style={{ fontSize: 11, color: 'var(--ink-4)', fontWeight: 400 }}>(Click to auto-populate station type & parameters)</span>
-          </div>
-
-          <label
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontSize: 12,
-              color: 'var(--ink)',
-              cursor: 'pointer',
-              background: 'var(--surface-2)',
-              padding: '4px 10px',
-              borderRadius: 8,
-              border: appendMode ? '1px solid var(--primary)' : '1px solid var(--border)',
-              userSelect: 'none',
-              transition: 'all 0.15s ease',
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={appendMode}
-              onChange={(e) => setAppendMode(e.target.checked)}
-              style={{ cursor: 'pointer' }}
-            />
-            <span><b>Append mode</b> (Add multiple same analyzers to this station)</span>
-          </label>
-        </div>
-
-        <div className="station-presets">
-          <button
-            type="button"
-            className={`station-preset-btn ${!appendMode && form.deviceType?.toLowerCase() === 'gas analyzer' ? 'active' : ''}`}
-            onClick={() => applyPreset('gas', appendMode)}
-          >
-            {appendMode ? '＋ Append Gas analyzer' : '💨 Gas analyzer'}
-          </button>
-          <button
-            type="button"
-            className={`station-preset-btn ${!appendMode && form.deviceType?.toLowerCase() === 'water analyzer' ? 'active' : ''}`}
-            onClick={() => applyPreset('water', appendMode)}
-          >
-            {appendMode ? '＋ Append Water analyzer' : '💧 water analyzer'}
-          </button>
-          <button
-            type="button"
-            className={`station-preset-btn ${!appendMode && form.deviceType?.toUpperCase() === 'PM' ? 'active' : ''}`}
-            onClick={() => applyPreset('pm', appendMode)}
-          >
-            {appendMode ? '＋ Append PM' : '🌫️ PM'}
-          </button>
-          <button
-            type="button"
-            className={`station-preset-btn ${!appendMode && form.deviceType?.toLowerCase() === 'flow meter' ? 'active' : ''}`}
-            onClick={() => applyPreset('flow', appendMode)}
-          >
-            {appendMode ? '＋ Append Flow meter' : '🌊 Flow meter'}
-          </button>
-          <button
-            type="button"
-            className={`station-preset-btn ${!appendMode && form.deviceType?.toUpperCase() === 'AAQMS' ? 'active' : ''}`}
-            onClick={() => applyPreset('aaqms', appendMode)}
-          >
-            {appendMode ? '＋ Append AAQMS' : '🌐 AAQMS'}
-          </button>
-        </div>
-
-        {/* Multi-Analyzer Quick Controls */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            flexWrap: 'wrap',
-            marginTop: 8,
-            fontSize: 11,
-            color: 'var(--ink-2)',
-            padding: '6px 12px',
-            background: 'var(--surface-2)',
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-          }}
-        >
-          <span style={{ fontWeight: 600, color: 'var(--ink)' }}>Multi-Analyzer Options:</span>
-          {(() => {
-            const currentKey = getPresetKeyForType(form.deviceType) || 'water';
-            const count = countInstances(currentKey);
-            const nextNum = count + 1;
-            return (
-              <button
-                type="button"
-                className="btn btn-ghost btn-xs"
-                onClick={() => applyPreset(currentKey, true)}
-                style={{
-                  fontSize: 11,
-                  padding: '3px 10px',
-                  background: 'var(--surface)',
-                  border: '1px solid var(--primary)',
-                  color: 'var(--primary)',
-                  fontWeight: 600,
-                  borderRadius: 6,
-                }}
-                title={`Append another set of parameters for ${form.deviceType || 'Analyzer'} #${nextNum} to this station`}
-              >
-                ＋ Add another {form.deviceType || 'Analyzer'} instance (#{nextNum})
-              </button>
-            );
-          })()}
-
-          <span style={{ color: 'var(--border)' }}>|</span>
-
-          <span style={{ color: 'var(--ink-3)' }}>Quick Tag:</span>
-          {['Inlet', 'Outlet', '#1', '#2', '#3'].map((tag) => (
-            <button
-              key={tag}
-              type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={() => applyInstanceTag(tag)}
-              style={{
-                fontSize: 11,
-                padding: '2px 8px',
-                background: 'var(--surface)',
-                border: '1px solid var(--border)',
-                borderRadius: 5,
-              }}
-              title={`Tag analyzer name and parameter IDs with "${tag}"`}
-            >
-              {tag}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {/* ---------- Site & Station details ---------- */}
+      {/* ---------- Site & Industry details ---------- */}
       <div className="form-grid">
         <div className="fg">
           <label>
@@ -1032,21 +501,7 @@ function SiteForm({ existing, sites = [], onClose, onSubmit }) {
           <input
             value={form.id}
             disabled={!!existing && !existing.isDuplicate}
-            onChange={(e) => {
-              const newId = e.target.value;
-              const prevClean = (form.id || 'DEV').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'DEV';
-              const nextClean = (newId || 'DEV').trim().toUpperCase().replace(/[^A-Z0-9]/g, '') || 'DEV';
-              setForm((f) => ({
-                ...f,
-                id: newId,
-                rows: f.rows.map((r) => {
-                  if (r.pid && r.pid.startsWith(prevClean + '-')) {
-                    return { ...r, pid: `${nextClean}-${r.pid.slice(prevClean.length + 1)}` };
-                  }
-                  return r;
-                }),
-              }));
-            }}
+            onChange={(e) => setForm((f) => ({ ...f, id: e.target.value }))}
             placeholder="e.g. 854 or 855"
           />
         </div>
@@ -1244,7 +699,7 @@ function SiteForm({ existing, sites = [], onClose, onSubmit }) {
         )}
       </div>
 
-      {/* ---------- Parameters ---------- */}
+      {/* ---------- Analyzer Stations & Parameters ---------- */}
       <div
         style={{
           marginTop: 24,
@@ -1252,55 +707,10 @@ function SiteForm({ existing, sites = [], onClose, onSubmit }) {
           borderTop: '1px solid var(--border-2)',
         }}
       >
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            marginBottom: 12,
-          }}
-        >
-          <div>
-            <label style={{ fontSize: 13, fontWeight: 600 }}>
-              Monitored Parameters <span className="req">*</span>{' '}
-              <span style={{ color: 'var(--mute)', fontWeight: 400 }}>
-                ({form.rows.length} configured)
-              </span>
-            </label>
-            <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>
-              Declare the <b>Stack Name</b> manually for each channel. The <b>Parameter ID (PID)</b> is generated automatically on behalf of the Stack Name (containing character and number, e.g. <code>STACK-1-PM</code>).
-            </div>
-          </div>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            onClick={addRow}
-          >
-            ＋ Add parameter
-          </button>
-        </div>
-
-        <div className="param-table-headers">
-          <span>#</span>
-          <span>Parameter</span>
-          <span>Stack Name (Manual)</span>
-          <span>Parameter ID (Auto-Generated)</span>
-          <span>Limit</span>
-          <span style={{ textAlign: 'right' }}>Actions</span>
-        </div>
-
-        {form.rows.map((row, idx) => (
-          <ParameterRow
-            key={idx}
-            row={row}
-            index={idx}
-            total={form.rows.length}
-            siteCode={form.id}
-            onChange={(next) => updateRow(idx, next)}
-            onAdd={addRow}
-            onRemove={() => removeRow(idx)}
-          />
-        ))}
+        <StationBuilder
+          stations={form.stations}
+          onChange={(nextStations) => setForm((f) => ({ ...f, stations: nextStations }))}
+        />
       </div>
     </Modal>
   );

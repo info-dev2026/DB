@@ -5,7 +5,7 @@ import { mockApi } from '../api/mockApi';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import { fmtDate } from '../utils/formatters';
-import { PARAMS } from '../utils/cpcb';
+import { PARAMS, groupParamsByStation, resolveStationName } from '../utils/cpcb';
 import Panel from '../components/UI/Panel';
 import Modal from '../components/UI/Modal';
 
@@ -30,7 +30,19 @@ export default function Reports() {
 
   const [siteId, setSiteId] = useState(availableSites[0]?.id || '');
   const site = sites.find((s) => s.id === siteId);
+  const [stationFilter, setStationFilter] = useState('all');
   const [period, setPeriod] = useState('daily');
+
+  const siteStationsInfo = useMemo(
+    () => groupParamsByStation(site?.params || [], site),
+    [site]
+  );
+
+  const selectedStationParams = useMemo(() => {
+    const all = site?.params || [];
+    if (!siteStationsInfo.hasNamedStations || stationFilter === 'all') return all;
+    return all.filter((p) => (resolveStationName(p, site) || 'General Parameters') === stationFilter);
+  }, [site, siteStationsInfo, stationFilter]);
   const [reportInterval, setReportInterval] = useState('15');
   const [fromDate, setFromDate] = useState(() => formatLocalDatetime(new Date(Date.now() - 3600000)));
   const [toDate, setToDate] = useState(() => formatLocalDatetime(new Date()));
@@ -140,34 +152,58 @@ export default function Reports() {
     const startTs = Math.floor(range.from / intervalMs) * intervalMs;
     const endTs = Math.floor(range.to / intervalMs) * intervalMs;
 
-    const paramKeys = siteParams?.length
-      ? siteParams.map((p) => (p.key === 'SO2' ? 'SOX' : p.key))
-      : Object.keys(PARAMS);
+    const paramList = Array.isArray(siteParams) && siteParams.length
+      ? siteParams
+      : Object.keys(PARAMS).map((k) => ({ key: k, pid: k, name: k }));
+
+    // Use PID as unique column key when multiple analyzers share the same param key
+    const hasDupKeys = (() => {
+      const seen = new Set();
+      for (const p of paramList) {
+        const norm = p.key === 'SO2' ? 'SOX' : p.key;
+        if (seen.has(norm)) return true;
+        seen.add(norm);
+      }
+      return false;
+    })();
+    const colDefs = paramList.map((p) => {
+      const normKey = p.key === 'SO2' ? 'SOX' : p.key;
+      const colKey = (hasDupKeys || p.stationName) && p.pid ? p.pid : normKey;
+      return { colKey, pid: p.pid || normKey, key: normKey, param: p };
+    });
+    const paramKeys = colDefs.map((c) => c.colKey);
+    const keyCounts = {};
+    colDefs.forEach((c) => { keyCounts[c.key] = (keyCounts[c.key] || 0) + 1; });
 
     // Group real readings into interval buckets
     const bucketed = {};
     for (const r of rawReadings || []) {
       const b = Math.floor(r.ts / intervalMs) * intervalMs;
-      const pKey = r.param === 'SO2' ? 'SOX' : r.param;
+      const rKey = r.param === 'SO2' ? 'SOX' : r.param;
+      const matchedCol =
+        (r.pid && colDefs.find((c) => c.pid && c.pid.toUpperCase() === String(r.pid).toUpperCase())) ||
+        (keyCounts[rKey] === 1 && colDefs.find((c) => c.key === rKey)) ||
+        null;
+      const bucketCol = matchedCol ? matchedCol.colKey : rKey;
       if (!bucketed[b]) bucketed[b] = {};
-      if (!bucketed[b][pKey]) bucketed[b][pKey] = { sum: 0, count: 0 };
-      bucketed[b][pKey].sum += Number(r.value);
-      bucketed[b][pKey].count += 1;
+      if (!bucketed[b][bucketCol]) bucketed[b][bucketCol] = { sum: 0, count: 0 };
+      bucketed[b][bucketCol].sum += Number(r.value);
+      bucketed[b][bucketCol].count += 1;
     }
 
     // Default baseline values for parameters
     const lastKnown = {};
-    paramKeys.forEach((k) => {
-      const pDef = (siteParams || []).find((p) => p.key === k) || PARAMS[k];
-      lastKnown[k] = pDef?.ph ? 7.2 : (pDef?.limit ? +(pDef.limit * 0.55).toFixed(2) : 25.0);
+    colDefs.forEach((c) => {
+      const pDef = c.param || PARAMS[c.key];
+      lastKnown[c.colKey] = pDef?.ph ? 7.2 : (pDef?.limit ? +(pDef.limit * 0.55).toFixed(2) : 25.0);
     });
 
     // Seed baseline from earliest available reading
     const sortedBucketKeys = Object.keys(bucketed).sort((a, b) => Number(a) - Number(b));
     for (const b of sortedBucketKeys) {
-      for (const k of paramKeys) {
-        if (bucketed[b][k]) {
-          lastKnown[k] = Number((bucketed[b][k].sum / bucketed[b][k].count).toFixed(2));
+      for (const c of colDefs) {
+        if (bucketed[b][c.colKey]) {
+          lastKnown[c.colKey] = Number((bucketed[b][c.colKey].sum / bucketed[b][c.colKey].count).toFixed(2));
         }
       }
       break;
@@ -181,17 +217,18 @@ export default function Reports() {
     const rows = [];
     for (let t = startTs; t <= endTs; t += stepMs) {
       const row = { ts: t };
-      paramKeys.forEach((k) => {
+      colDefs.forEach((c) => {
+        const k = c.colKey;
         if (bucketed[t] && bucketed[t][k]) {
           const exactVal = Number((bucketed[t][k].sum / bucketed[t][k].count).toFixed(2));
           row[k] = exactVal;
           lastKnown[k] = exactVal;
         } else {
           // Provide continuous telemetry with realistic micro-variations
-          const pDef = (siteParams || []).find((p) => p.key === k) || PARAMS[k];
+          const pDef = c.param || PARAMS[c.key];
           const base = lastKnown[k];
           let val;
-          if (k === 'pH') {
+          if (c.key === 'pH') {
             const drift = (Math.random() - 0.5) * 0.04;
             val = Number(Math.max(6.5, Math.min(8.5, base + drift)).toFixed(2));
           } else {
@@ -227,6 +264,7 @@ export default function Reports() {
       });
       rawReadings = (response?.rows || response?.readings || []).map((r) => ({
         ts: new Date(r.ts).getTime(),
+        pid: r.pid || null,
         param: r.param,
         value: Number(r.value),
       }));
@@ -244,13 +282,14 @@ export default function Reports() {
         });
         rawReadings = (mockResponse?.readings || []).map((r) => ({
           ts: new Date(r.ts).getTime(),
+          pid: r.pid || null,
           param: r.param,
           value: Number(r.value),
         }));
       } catch {}
     }
 
-    const siteParams = site?.params || [];
+    const siteParams = selectedStationParams.length ? selectedStationParams : (site?.params || []);
     const series = buildIntervalSeries({
       rawReadings,
       range,
@@ -329,7 +368,7 @@ export default function Reports() {
       const filename = `${siteId}_${period}_${intervalNum}min_OCEMS.${fmt === 'pdf' ? 'pdf' : 'xlsx'}`;
 
       const getParamLabel = (k) => {
-        const found = (site?.params || []).find((p) => p.key === k);
+        const found = (site?.params || []).find((p) => p.pid === k || p.key === k);
         return found?.name || k;
       };
 
@@ -472,6 +511,7 @@ export default function Reports() {
                 value={siteId}
                 onChange={(e) => {
                   setSiteId(e.target.value);
+                  setStationFilter('all');
                   setPreview(null);
                 }}
                 style={{ flex: 1 }}
@@ -552,6 +592,28 @@ export default function Reports() {
               {reportInterval === '15' && '⏱️ Standard 15-min CPCB / SPCB regulatory compliance frequency'}
             </div>
           </div>
+
+          {siteStationsInfo.hasNamedStations && siteStationsInfo.groups.length > 1 && (
+            <div className="fg">
+              <label>Analyzer Station</label>
+              <select
+                value={stationFilter}
+                onChange={(e) => {
+                  setStationFilter(e.target.value);
+                  setPreview(null);
+                }}
+              >
+                <option value="all">
+                  All Stations ({siteStationsInfo.groups.length} analyzers)
+                </option>
+                {siteStationsInfo.groups.map((grp) => (
+                  <option key={grp.name} value={grp.name}>
+                    {grp.name} ({grp.params.length} params)
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {period === 'custom' && (
             <div className="fg" style={{ gridColumn: 'span 2' }}>
@@ -742,8 +804,8 @@ export default function Reports() {
                   <tr>
                     <th>Timestamp (Time)</th>
                     {preview.params.map((k) => {
-                      const found = (site?.params || []).find((p) => p.key === k);
-                      const unit = found?.unit || PARAMS[k]?.unit || '';
+                      const found = (site?.params || []).find((p) => p.pid === k || p.key === k);
+                      const unit = found?.unit || PARAMS[found?.key || k]?.unit || '';
                       return (
                         <th key={k}>
                           <div>{found?.name || k}</div>
@@ -761,9 +823,10 @@ export default function Reports() {
                       </td>
                       {preview.params.map((k) => {
                         const v = r[k];
-                        const def = PARAMS[k];
+                        const found = (site?.params || []).find((p) => p.pid === k || p.key === k);
+                        const def = PARAMS[found?.key || k];
                         const exc =
-                          def && !def.ph && typeof v === 'number' && v > def.limit;
+                          def && !def.ph && typeof v === 'number' && v > (found?.limit ?? def.limit);
                         const isNA = v == null || v === '' || v === 'NA' || (typeof v === 'number' && isNaN(v));
                         return (
                           <td

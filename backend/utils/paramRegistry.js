@@ -8,6 +8,7 @@ module.exports = {
   PM:          { pid: 'P-PM',   unit: 'mg/m³',  limit: 50,  dev: 60,  type: 'stack', label: 'Particulate Matter' },
   SOX:         { pid: 'P-SOX',  unit: 'mg/Nm³', limit: 200, dev: 25,  type: 'stack', label: 'Sulphur Dioxide' },
   NOx:         { pid: 'P-NOX',  unit: 'mg/Nm³', limit: 300, dev: 25,  type: 'stack', label: 'Oxides of Nitrogen' },
+  NO:          { pid: 'P-NO',   unit: 'mg/Nm³', limit: 300, dev: 25,  type: 'stack', label: 'Nitric Oxide' },
   CO:          { pid: 'P-CO',   unit: 'mg/Nm³', limit: 100, dev: 25,  type: 'stack', label: 'Carbon Monoxide' },
   Flow:        { pid: 'P-FLOW', unit: 'm³/s',   limit: 5,   dev: 50,  type: 'stack', label: 'Stack Flow' },
   Temperature: { pid: 'P-TEMP', unit: '°C',     limit: 180, dev: 40,  type: 'stack', label: 'Temperature' },

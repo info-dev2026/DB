@@ -1,12 +1,23 @@
-import { useState, useEffect } from 'react';
+import { Fragment, useState, useEffect, useMemo } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
-import { SIG_LABEL, pidFor, gradeParameter, isDataReceiving, formatParamValue } from '../utils/cpcb';
+import {
+  SIG_LABEL,
+  pidFor,
+  gradeParameter,
+  isDataReceiving,
+  formatParamValue,
+  groupParamsByStation,
+  stripStationPrefix,
+  resolveStationName,
+  buildStationParamName,
+} from '../utils/cpcb';
 import { getParamTelemetry } from '../utils/telemetry';
 import Panel from '../components/UI/Panel';
 import TrendLine from '../components/Charts/TrendLine';
 import ParameterTelemetryMonitor from '../components/UI/ParameterTelemetryMonitor';
+import AddStationModal from '../components/Stations/AddStationModal';
 import Modal from '../components/UI/Modal';
 import toast from 'react-hot-toast';
 import { api } from '../api/api';
@@ -15,11 +26,12 @@ export default function SiteDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { session } = useAuth();
-  const { sites, refreshAll, syncTelemetry, updateParam } = useData();
+  const { sites, refreshAll, syncTelemetry, updateParam, updateSite } = useData();
   const [now, setNow] = useState(Date.now());
   const [refreshing, setRefreshing] = useState(false);
   const [editParam, setEditParam] = useState(null);
   const [savingParam, setSavingParam] = useState(false);
+  const [stationModal, setStationModal] = useState(null); // null | { targetStationName: string | null }
   const [cpcbStatus, setCpcbStatus] = useState(null);
 
   // 10-second ticker to dynamically update elapsed times
@@ -29,6 +41,11 @@ export default function SiteDetail() {
   }, []);
 
   const site = sites.find((s) => s.id === id);
+
+  const stationGroupsInfo = useMemo(
+    () => groupParamsByStation(site?.params || [], site),
+    [site]
+  );
 
   const siteKey = site?.siteCode || site?.id;
 
@@ -119,7 +136,9 @@ export default function SiteDetail() {
               </span>
             )}
             <span>
-              {site.stacks || 0} stack · {site.etp || 0} ETP
+              {stationGroupsInfo.hasNamedStations
+                ? `${stationGroupsInfo.groups.length} analyzer station${stationGroupsInfo.groups.length === 1 ? '' : 's'} · ${site.params?.length || 0} params`
+                : `${site.stacks || 0} stack · ${site.etp || 0} ETP`}
             </span>
           </div>
           {Array.isArray(site.notifyEmails) && site.notifyEmails.length > 0 && (
@@ -133,6 +152,17 @@ export default function SiteDetail() {
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {session?.role !== 'industry' && (
+            <button
+              className="btn btn-primary btn-sm"
+              onClick={() => setStationModal({ targetStationName: null })}
+              title="Create a new gas analyzer station and add parameters under it"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            >
+              <span>＋</span>
+              <span>Add Analyzer Station</span>
+            </button>
+          )}
           {session?.role !== 'industry' && (
             <button
               className="btn btn-ghost btn-sm"
@@ -211,6 +241,8 @@ export default function SiteDetail() {
         now={now}
         onRefresh={handleManualRefresh}
         refreshing={refreshing}
+        onAddStation={session?.role !== 'industry' ? () => setStationModal({ targetStationName: null }) : null}
+        onAddParamToStation={session?.role !== 'industry' ? (stName) => setStationModal({ targetStationName: stName }) : null}
       />
 
       {/* Trend */}
@@ -248,96 +280,153 @@ export default function SiteDetail() {
               </tr>
             </thead>
             <tbody>
-              {site.params.map((p, idx) => {
-                const tel = getParamTelemetry(p, site, now);
-                const displayName = p.name ? String(p.name).replace(/\bSO2\b/gi, 'SOX').replace(/SO₂/g, 'SOX') : (p.key === 'SO2' ? 'SOX' : p.key);
-                const displayKey = p.key === 'SO2' ? 'SOX' : p.key;
-                const isRec = isDataReceiving(p, site);
-                const valDisplay = formatParamValue(p, site);
-                const effectiveSig = isRec ? gradeParameter(p) : 'grey';
-                return (
-                  <tr key={p.pid || p.key + '-' + idx}>
-                    <td className="mono">{p.pid || pidFor(site.id, p.key)}</td>
-                    <td>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <b>{displayName}</b>
-                        {session?.role !== 'industry' && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setEditParam({
-                                pid: p.pid,
-                                name: p.name || displayName,
-                                limit: p.limit ?? 100,
-                                unit: p.unit || '',
-                              })
-                            }
-                            title="Rename parameter"
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              cursor: 'pointer',
-                              padding: '1px 4px',
-                              fontSize: 11,
-                              opacity: 0.5,
-                            }}
-                          >
-                            ✏️
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                    <td className="mono">{displayKey}</td>
-                    <td
-                      className={
-                        'mono ' +
-                        (isRec && ['yellow', 'orange', 'red', 'purple'].includes(effectiveSig)
-                          ? 'val-exc'
-                          : (!isRec ? 'val-na' : ''))
-                      }
-                    >
-                      {valDisplay} {isRec ? (p.unit || '') : ''}
-                    </td>
-                    <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span
+              {stationGroupsInfo.groups.map((grp) => (
+                <Fragment key={grp.name}>
+                  {stationGroupsInfo.hasNamedStations && (
+                    <tr className="tbl-station-row">
+                      <td colSpan={10}>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span>{grp.icon}</span>
+                            <b style={{ fontSize: 12.5 }}>{grp.name}</b>
+                            <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+                              ({grp.params.length} param{grp.params.length === 1 ? '' : 's'})
+                            </span>
+                            <span className="status-pill" style={{ fontSize: 9.5, padding: '1px 6px', height: 18 }}>
+                              <span className={'status-dot ' + (grp.signal || 'grey')}></span>
+                              {SIG_LABEL[grp.signal] || grp.signal}
+                            </span>
+                          </div>
+                          {session?.role !== 'industry' && grp.isNamed && (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              style={{ fontSize: 11, padding: '2px 8px', color: 'var(--primary)' }}
+                              onClick={() => setStationModal({ targetStationName: grp.name })}
+                            >
+                              ＋ Add Param
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  {grp.params.map((p, idx) => {
+                    const tel = getParamTelemetry(p, site, now);
+                    const stName = resolveStationName(p, site);
+                    const rawName = p.name ? String(p.name).replace(/\bSO2\b/gi, 'SOX').replace(/SO₂/g, 'SOX') : (p.key === 'SO2' ? 'SOX' : p.key);
+                    const displayName = stName ? stripStationPrefix(rawName, stName, p.key) : rawName;
+                    const displayKey = p.key === 'SO2' ? 'SOX' : p.key;
+                    const isRec = isDataReceiving(p, site);
+                    const valDisplay = formatParamValue(p, site);
+                    const effectiveSig = isRec ? gradeParameter(p) : 'grey';
+                    return (
+                      <tr key={p.pid || p.key + '-' + idx}>
+                        <td className="mono">{p.pid || pidFor(site.id, p.key)}</td>
+                        <td>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <b>{displayName}</b>
+                            {session?.role !== 'industry' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setEditParam({
+                                    pid: p.pid,
+                                    stationName: stName || '',
+                                    name: displayName,
+                                    limit: p.limit ?? 100,
+                                    unit: p.unit || '',
+                                  })
+                                }
+                                title="Edit parameter"
+                                style={{
+                                  background: 'none',
+                                  border: 'none',
+                                  cursor: 'pointer',
+                                  padding: '1px 4px',
+                                  fontSize: 11,
+                                  opacity: 0.5,
+                                }}
+                              >
+                                ✏️
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="mono">{displayKey}</td>
+                        <td
                           className={
-                            tel.status === 'live'
-                              ? 'telemetry-live-dot'
-                              : tel.status === 'delayed'
-                              ? 'telemetry-delayed-dot'
-                              : 'telemetry-offline-dot'
+                            'mono ' +
+                            (isRec && ['yellow', 'orange', 'red', 'purple'].includes(effectiveSig)
+                              ? 'val-exc'
+                              : (!isRec ? 'val-na' : ''))
                           }
-                        ></span>
-                        <span><b>{tel.formattedTime}</b></span>
-                        <span className={`gld-time-pill ${tel.status}`} style={{ fontSize: 9 }}>
-                          {tel.timeAgoStr}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="mono">{p.yToday || 0}</td>
-                    <td className="mono">{p.y30 || 0}</td>
-                    <td className="mono">{p.connHrs || 0}h</td>
-                    <td className="mono">{Math.round(p.stableHrs || 0)}h</td>
-                    <td>
-                      <span className="status-pill">
-                        <span className={'status-dot ' + (isRec ? effectiveSig : (p.signal || 'grey'))}></span>
-                        {SIG_LABEL[isRec ? effectiveSig : (p.signal || 'grey')]}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
+                        >
+                          {valDisplay} {isRec ? (p.unit || '') : ''}
+                        </td>
+                        <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span
+                              className={
+                                tel.status === 'live'
+                                  ? 'telemetry-live-dot'
+                                  : tel.status === 'delayed'
+                                  ? 'telemetry-delayed-dot'
+                                  : 'telemetry-offline-dot'
+                              }
+                            ></span>
+                            <span><b>{tel.formattedTime}</b></span>
+                            <span className={`gld-time-pill ${tel.status}`} style={{ fontSize: 9 }}>
+                              {tel.timeAgoStr}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="mono">{p.yToday || 0}</td>
+                        <td className="mono">{p.y30 || 0}</td>
+                        <td className="mono">{p.connHrs || 0}h</td>
+                        <td className="mono">{Math.round(p.stableHrs || 0)}h</td>
+                        <td>
+                          <span className="status-pill">
+                            <span className={'status-dot ' + (isRec ? effectiveSig : (p.signal || 'grey'))}></span>
+                            {SIG_LABEL[isRec ? effectiveSig : (p.signal || 'grey')]}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </Fragment>
+              ))}
             </tbody>
           </table>
         </div>
       </Panel>
 
-      {/* Quick Parameter Rename Modal */}
+      {/* Add Analyzer Station / Add Parameters Modal */}
+      {stationModal && (
+        <AddStationModal
+          open={true}
+          site={site}
+          existingStationName={stationModal.targetStationName}
+          onClose={() => setStationModal(null)}
+          onSave={async (mergedParams, stName, addedCount) => {
+            await updateSite(site.id || site.siteCode, {
+              ...site,
+              params: mergedParams,
+            });
+            toast.success(
+              stationModal.targetStationName
+                ? `Added ${addedCount} parameter(s) under "${stName}".`
+                : `Station "${stName}" created with ${addedCount} parameter(s).`
+            );
+          }}
+        />
+      )}
+
+      {/* Quick Parameter Edit Modal */}
       {editParam && (
         <Modal
           open={true}
-          title={`Rename Parameter: ${editParam.pid}`}
+          title={`Edit Parameter: ${editParam.pid}`}
           onClose={() => setEditParam(null)}
           width={460}
           footer={
@@ -357,11 +446,16 @@ export default function SiteDetail() {
                 onClick={async () => {
                   setSavingParam(true);
                   try {
+                    const cleanStation = (editParam.stationName || '').trim();
+                    const fullName = cleanStation
+                      ? buildStationParamName(cleanStation, editParam.name.trim(), editParam.name.trim())
+                      : editParam.name.trim();
                     await updateParam(site.id || site.siteCode, editParam.pid, {
-                      name: editParam.name.trim(),
+                      stationName: cleanStation || null,
+                      name: fullName,
                       limit: Number(editParam.limit),
                     });
-                    toast.success(`Parameter renamed to "${editParam.name.trim()}"`);
+                    toast.success(`Parameter updated to "${fullName}"`);
                     setEditParam(null);
                   } catch (err) {
                     toast.error(err.message || 'Failed to update parameter');
@@ -370,7 +464,7 @@ export default function SiteDetail() {
                   }
                 }}
               >
-                {savingParam ? 'Saving…' : 'Save Name'}
+                {savingParam ? 'Saving…' : 'Save Changes'}
               </button>
             </>
           }
@@ -397,12 +491,30 @@ export default function SiteDetail() {
             </div>
             <div>
               <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink)', display: 'block', marginBottom: 4 }}>
-                Display Name <span style={{ color: 'var(--st-red, red)' }}>*</span>
+                Analyzer Station Name
+              </label>
+              <input
+                value={editParam.stationName || ''}
+                onChange={(e) => setEditParam({ ...editParam, stationName: e.target.value })}
+                placeholder="e.g. Boiler Gas Analyzer 1"
+                style={{
+                  width: '100%',
+                  padding: '8px 10px',
+                  border: '1px solid var(--border)',
+                  borderRadius: 6,
+                  fontSize: 13,
+                  fontFamily: 'inherit',
+                }}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink)', display: 'block', marginBottom: 4 }}>
+                Parameter Label <span style={{ color: 'var(--st-red, red)' }}>*</span>
               </label>
               <input
                 value={editParam.name}
                 onChange={(e) => setEditParam({ ...editParam, name: e.target.value })}
-                placeholder="e.g. Stack 1 PM, Inlet PM"
+                placeholder="e.g. SOX, NOx, CO, Stack 1 PM"
                 autoFocus
                 style={{
                   width: '100%',

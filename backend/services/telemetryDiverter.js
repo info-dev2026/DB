@@ -450,6 +450,7 @@ async function divertTelemetry({ payload, forcedSiteCode = null }) {
           pid: param.pid,
           key: param.key,
           name: param.name || param.key,
+          stationName: param.stationName || null,
           value: 'NA',
           unit: param.unit || def.unit || '',
           signal: 'grey',
@@ -572,6 +573,7 @@ async function divertTelemetry({ payload, forcedSiteCode = null }) {
         pid: param.pid,
         key: param.key,
         name: param.name || param.key,
+        stationName: param.stationName || null,
         value: newValue,
         unit: param.unit || def.unit || '',
         signal: nextSignal,
@@ -622,6 +624,7 @@ async function divertTelemetry({ payload, forcedSiteCode = null }) {
             hasReceivedData: hasValue,
             signal: paramSig,
             name: plain.name || plain.key,
+            stationName: plain.stationName || plain.station_name || null,
             updatedAt: hasValue ? (plain.updatedAt || new Date().toISOString()) : null,
             lastData: hasValue ? (plain.lastData || 'just now') : 'No data',
           };

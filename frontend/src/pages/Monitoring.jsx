@@ -2,17 +2,21 @@ import { useState, useMemo, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useData } from '../context/DataContext';
 import {
-  PARAMS,
   SIG_LABEL,
   HEX,
   RANK,
   gradeParameter,
   isDataReceiving,
   formatParamValue,
-  generateParamIdFromStack,
+  setCustomParamName,
+  setCustomParamStation,
 } from '../utils/cpcb';
 import { fmtConfiguredDate } from '../utils/formatters';
 import Panel from '../components/UI/Panel';
+import StationBuilder, {
+  paramsToStations,
+  stationsToParams,
+} from '../components/Stations/StationBuilder';
 import toast from 'react-hot-toast';
 
 const STATUS_FILTERS = [
@@ -22,147 +26,6 @@ const STATUS_FILTERS = [
   ['exceed', 'Exceedance', '#ef4444'],
   ['grey', 'Offline / Delay', '#64748b'],
 ];
-
-/* ------------------------------------------------------------
-   Parameter Row in Edit Form
-   ------------------------------------------------------------ */
-function ParamConfigRow({ row, index, total, siteCode, onChange, onRemove, onAdd }) {
-  const def = PARAMS[row.key] || {};
-
-  return (
-    <div
-      style={{
-        display: 'grid',
-        gridTemplateColumns: '60px 1.2fr 1.3fr 1.4fr 85px 65px',
-        gap: 8,
-        alignItems: 'center',
-        padding: '10px 12px',
-        border: '1px solid var(--border)',
-        borderRadius: 8,
-        background: 'var(--surface)',
-        marginBottom: 8,
-      }}
-    >
-      <span
-        style={{
-          fontSize: 11,
-          fontWeight: 600,
-          color: 'var(--ink-3)',
-          textTransform: 'uppercase',
-          letterSpacing: '.05em',
-        }}
-      >
-        Param {index + 1}
-      </span>
-
-      <select
-        value={row.key}
-        onChange={(e) => {
-          const nextKey = e.target.value;
-          const autoPid = generateParamIdFromStack(row.name || `STACK ${index + 1}`, nextKey || 'PM', siteCode);
-          onChange({
-            ...row,
-            key: nextKey,
-            pid: autoPid,
-            unit: (PARAMS[nextKey] && PARAMS[nextKey].unit) || row.unit || '',
-            limit: row.limit != null ? row.limit : ((PARAMS[nextKey] && PARAMS[nextKey].limit) || 0),
-          });
-        }}
-        style={{
-          padding: '8px 10px',
-          border: '1px solid var(--border)',
-          borderRadius: 6,
-          background: 'var(--surface-2)',
-          color: 'var(--ink)',
-          fontSize: 13,
-        }}
-      >
-        <option value="">— Select Type —</option>
-        {Object.keys(PARAMS).map((k) => (
-          <option key={k} value={k}>
-            {k} — {PARAMS[k].label || k}
-          </option>
-        ))}
-      </select>
-
-      <input
-        value={row.name || ''}
-        onChange={(e) => {
-          const nextName = e.target.value;
-          const autoPid = generateParamIdFromStack(nextName || `STACK ${index + 1}`, row.key || 'PM', siteCode);
-          onChange({ ...row, name: nextName, pid: autoPid });
-        }}
-        placeholder={`e.g. STACK ${index + 1}`}
-        title="Stack or Outlet designation"
-        style={{
-          padding: '8px 10px',
-          border: '1px solid var(--border)',
-          borderRadius: 6,
-          background: 'var(--surface-2)',
-          color: 'var(--ink)',
-          fontSize: 13,
-        }}
-      />
-
-      <input
-        value={row.pid || generateParamIdFromStack(row.name || `STACK ${index + 1}`, row.key || 'PM', siteCode)}
-        readOnly
-        placeholder="Auto PID"
-        title="Parameter ID automatically linked to stack"
-        style={{
-          padding: '8px 10px',
-          border: '1px solid var(--border)',
-          borderRadius: 6,
-          background: 'var(--surface)',
-          color: 'var(--primary)',
-          fontSize: 12,
-          fontFamily: 'var(--font-mono)',
-          fontWeight: 600,
-        }}
-      />
-
-      <input
-        type="number"
-        step="any"
-        value={row.limit != null ? row.limit : ''}
-        onChange={(e) => onChange({ ...row, limit: +e.target.value })}
-        placeholder="Limit"
-        title={def.unit ? `Limit in ${def.unit}` : 'Threshold limit'}
-        style={{
-          padding: '8px 10px',
-          border: '1px solid var(--border)',
-          borderRadius: 6,
-          background: 'var(--surface-2)',
-          color: 'var(--ink)',
-          fontSize: 13,
-          fontFamily: 'monospace',
-        }}
-      />
-
-      <div style={{ display: 'flex', gap: 4, justifyContent: 'flex-end' }}>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={onAdd}
-          title="Add parameter"
-          style={{ padding: '6px 8px', minWidth: 28 }}
-        >
-          ＋
-        </button>
-        <button
-          type="button"
-          className="btn btn-ghost btn-sm"
-          onClick={onRemove}
-          disabled={total <= 1}
-          title="Remove parameter"
-          style={{ padding: '6px 8px', minWidth: 28 }}
-        >
-          −
-        </button>
-      </div>
-    </div>
-  );
-}
 
 /* ------------------------------------------------------------
    Email List Row in Edit Form
@@ -238,6 +101,7 @@ export default function Monitoring() {
     etp: 0,
     notifyEmails: [''],
     params: [],
+    stations: [],
   });
 
   // 10-second ticker for real-time elapsed time recalculation
@@ -275,10 +139,8 @@ export default function Monitoring() {
         stacks: 1,
         etp: 0,
         notifyEmails: [''],
-        params: [
-          { key: 'PM', name: 'STACK 1', pid: 'STACK-1-PM', limit: 50, unit: 'mg/Nm³' },
-          { key: 'SO2', name: 'STACK 1', pid: 'STACK-1-SOX', limit: 100, unit: 'mg/Nm³' },
-        ],
+        params: [],
+        stations: [],
       });
       return;
     }
@@ -314,7 +176,8 @@ export default function Monitoring() {
           params:
             Array.isArray(current.params) && current.params.length > 0
               ? current.params.map((p) => ({ ...p }))
-              : [{ key: 'PM', name: 'STACK 1', pid: 'STACK-1-PM', limit: 50, unit: 'mg/Nm³' }],
+              : [],
+          stations: paramsToStations(current.params || [], current),
         };
       });
     }
@@ -411,22 +274,30 @@ export default function Monitoring() {
       return;
     }
 
+    const built = stationsToParams(form.stations, form.params || []);
+    if (!built.ok) {
+      toast.error(built.error);
+      return;
+    }
+
     setSaving(true);
     try {
       const cleanEmails = (form.notifyEmails || []).map((e) => e.trim()).filter((e) => e && e.includes('@'));
+      const cleanId = form.id.trim().toUpperCase();
+      built.params.forEach((p) => {
+        if (p.name) setCustomParamName(cleanId, p.pid, p.name);
+        if (p.stationName) setCustomParamStation(cleanId, p.pid, p.stationName);
+      });
+
       const payload = {
         ...form,
-        id: form.id.trim().toUpperCase(),
+        id: cleanId,
         lat: form.lat !== '' && form.lat != null && !isNaN(Number(form.lat)) ? Number(form.lat) : 28.6,
         lng: form.lng !== '' && form.lng != null && !isNaN(Number(form.lng)) ? Number(form.lng) : 77.2,
         notifyEmails: cleanEmails,
-        params: (form.params || []).map((p, idx) => ({
-          ...p,
-          name: p.name || `STACK ${idx + 1}`,
-          pid: p.pid || generateParamIdFromStack(p.name || `STACK ${idx + 1}`, p.key || 'PM', form.id),
-          limit: p.limit != null ? +p.limit : 0,
-        })),
+        params: built.params,
       };
+      delete payload.stations;
 
       if (isNewMode) {
         await createSite(payload);
@@ -844,7 +715,9 @@ export default function Monitoring() {
                     <div style={{ minWidth: 320, flex: 2 }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <span style={{ fontSize: 11, color: 'var(--ink-4)', textTransform: 'uppercase' }}>
-                          Live Parameters ({s.params?.length || 0})
+                          {s.hasNamedStations && Array.isArray(s.stations)
+                            ? `${s.stations.length} Stations · ${s.params?.length || 0} Params`
+                            : `Live Parameters (${s.params?.length || 0})`}
                         </span>
                         <span className="mono" style={{ fontSize: 10.5, color: 'var(--ink-4)' }}>
                           {s.lastData || 'Continuous feed'}
@@ -1281,90 +1154,12 @@ export default function Monitoring() {
                 ))}
               </div>
 
-              {/* Row 5: Monitoring Parameters Configuration */}
+              {/* Row 5: Analyzer Stations & Parameters Configuration */}
               <div style={{ marginBottom: 24 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                  <div>
-                    <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--ink)' }}>
-                      Monitoring Parameters &amp; PIDs
-                    </div>
-                    <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
-                      Define analyzer channels, stack mapping, auto-generated PIDs, and standard compliance thresholds.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => {
-                      const nextIndex = (form.params || []).length + 1;
-                      const nextKey = 'PM';
-                      const nextStack = `STACK ${nextIndex}`;
-                      const autoPid = generateParamIdFromStack(nextStack, nextKey, form.id);
-                      setForm({
-                        ...form,
-                        params: [
-                          ...(form.params || []),
-                          { key: nextKey, name: nextStack, pid: autoPid, limit: 50, unit: 'mg/Nm³' },
-                        ],
-                      });
-                    }}
-                  >
-                    ＋ Add Parameter Channel
-                  </button>
-                </div>
-
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: '60px 1.2fr 1.3fr 1.4fr 85px 65px',
-                    gap: 8,
-                    padding: '8px 12px',
-                    fontSize: 11,
-                    fontWeight: 600,
-                    color: 'var(--ink-3)',
-                    textTransform: 'uppercase',
-                    letterSpacing: '.05em',
-                  }}
-                >
-                  <span>Index</span>
-                  <span>Type</span>
-                  <span>Stack Designation</span>
-                  <span>Auto PID</span>
-                  <span>Limit</span>
-                  <span style={{ textAlign: 'right' }}>Actions</span>
-                </div>
-
-                {(form.params || []).map((pRow, idx) => (
-                  <ParamConfigRow
-                    key={idx}
-                    row={pRow}
-                    index={idx}
-                    total={(form.params || []).length}
-                    siteCode={form.id}
-                    onChange={(updatedRow) => {
-                      const nextParams = [...form.params];
-                      nextParams[idx] = updatedRow;
-                      setForm({ ...form, params: nextParams });
-                    }}
-                    onRemove={() => {
-                      const nextParams = form.params.filter((_, i) => i !== idx);
-                      setForm({ ...form, params: nextParams });
-                    }}
-                    onAdd={() => {
-                      const nextIndex = (form.params || []).length + 1;
-                      const nextKey = 'SO2';
-                      const nextStack = `STACK ${nextIndex}`;
-                      const autoPid = generateParamIdFromStack(nextStack, nextKey, form.id);
-                      setForm({
-                        ...form,
-                        params: [
-                          ...(form.params || []),
-                          { key: nextKey, name: nextStack, pid: autoPid, limit: 100, unit: 'mg/Nm³' },
-                        ],
-                      });
-                    }}
-                  />
-                ))}
+                <StationBuilder
+                  stations={form.stations || []}
+                  onChange={(nextStations) => setForm((f) => ({ ...f, stations: nextStations }))}
+                />
               </div>
 
               {/* Form Action Buttons */}

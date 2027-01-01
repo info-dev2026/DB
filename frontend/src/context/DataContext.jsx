@@ -10,7 +10,16 @@ import { mockApi } from '../api/mockApi';
 import { api as realApi, getApiBase } from '../api/api';
 import { connectSocket, onSocket, disconnectSocket } from '../api/socket';
 import { useAuth } from './AuthContext';
-import { getCustomParamName, setCustomParamName, gradeParameter, rollup } from '../utils/cpcb';
+import {
+  getCustomParamName,
+  setCustomParamName,
+  setCustomParamStation,
+  clearCustomParamStations,
+  resolveStationName,
+  groupParamsByStation,
+  gradeParameter,
+  rollup,
+} from '../utils/cpcb';
 import { parseLastDataToMinutes } from '../utils/telemetry';
 
 const DataContext = createContext(null);
@@ -97,10 +106,11 @@ function normalizeSite(s) {
 
     const pid = (!isString && p?.pid) ? p.pid : (isString ? `${k}_${currentIdx}` : (p?.pid || `${k}_${currentIdx}`));
     const customName = getCustomParamName(s.id || s.siteCode, pid);
+    const stationName = !isString ? resolveStationName(p, s) : null;
 
     let displayName = customName || (!isString ? p?.name : null);
     if (!displayName || displayName === k || (!isString && displayName === p?.key)) {
-      if (hasDuplicates) {
+      if (hasDuplicates && !stationName) {
         displayName = `${k} #${currentIdx}`;
       } else {
         displayName = (!isString && p?.name) ? p.name : k;
@@ -132,6 +142,7 @@ function normalizeSite(s) {
       ...(isString ? {} : p),
       key: k,
       name: displayName,
+      stationName: stationName || null,
       pid: pid ? String(pid).replace(/SO2/gi, 'SOX') : `${k}_${currentIdx}`,
       unit: (!isString && p?.unit) ? p.unit : '',
       value: hasValue ? Number(val) : null,
@@ -144,11 +155,18 @@ function normalizeSite(s) {
     ? 'grey'
     : rollup(normalizedParams, effectiveConnectivity, s.enabled);
 
+  const { hasNamedStations, groups: stationGroups } = groupParamsByStation(normalizedParams, {
+    ...s,
+    connectivity: effectiveConnectivity,
+  });
+
   return {
     ...s,
     connectivity: effectiveConnectivity,
     signal: effectiveSignal,
     params: normalizedParams,
+    hasNamedStations,
+    stations: stationGroups,
   };
 }
 
@@ -465,11 +483,34 @@ export function DataProvider({ children }) {
      ============================================================ */
   const api = USE_REAL_BACKEND ? realApi : mockApi;
 
-  const createSite = async (body) => { await api.createSite(body); await refreshAll(); };
-  const updateSite = async (id, body) => { await api.updateSite(id, body); await refreshAll(); };
+  const persistStationMapLocally = (siteId, params = []) => {
+    if (!siteId || !Array.isArray(params)) return;
+    clearCustomParamStations(siteId);
+    params.forEach((p) => {
+      if (p?.pid && p?.stationName) {
+        setCustomParamStation(siteId, p.pid, p.stationName);
+      }
+    });
+  };
+
+  const createSite = async (body) => {
+    persistStationMapLocally(body.id, body.params);
+    await api.createSite(body);
+    await refreshAll();
+  };
+  const updateSite = async (id, body) => {
+    if (Array.isArray(body?.params)) {
+      persistStationMapLocally(id, body.params);
+    }
+    await api.updateSite(id, body);
+    await refreshAll();
+  };
   const updateParam = async (siteId, pid, body) => {
     if (body?.name) {
       setCustomParamName(siteId, pid, body.name);
+    }
+    if (body?.stationName !== undefined) {
+      setCustomParamStation(siteId, pid, body.stationName);
     }
     // Optimistic local state update
     setSites((prev) =>

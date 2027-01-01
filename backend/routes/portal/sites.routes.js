@@ -63,6 +63,7 @@ function toSiteJSON(site) {
       _id: String(p.id),
       key: p.key,
       name: p.name || p.key,
+      stationName: p.stationName || p.station_name || null,
       pid: p.pid,
       unit: p.unit || '',
       limit: p.limit != null ? Number(p.limit) : 0,
@@ -134,6 +135,26 @@ function toSiteJSON(site) {
     ? 'grey'
     : rollup(finalParams, effectiveConnectivity, plain.enabled);
 
+  // Build grouped station summaries (for multi-gas analyzer industries)
+  const stationMap = new Map();
+  finalParams.forEach((p) => {
+    const sName = p.stationName && String(p.stationName).trim();
+    if (!sName) return;
+    if (!stationMap.has(sName)) {
+      stationMap.set(sName, {
+        name: sName,
+        params: [],
+      });
+    }
+    stationMap.get(sName).params.push(p);
+  });
+  const stations = Array.from(stationMap.values()).map((st) => ({
+    name: st.name,
+    paramCount: st.params.length,
+    signal: isOffline15 ? 'grey' : rollup(st.params, effectiveConnectivity, plain.enabled),
+    pids: st.params.map((p) => p.pid),
+  }));
+
   return {
     // Frontend expects `id` to be the site code (e.g. "ESK-4417")
     id: plain.siteCode,
@@ -166,6 +187,7 @@ function toSiteJSON(site) {
     createdAt: plain.createdAt,
     updatedAt: plain.updatedAt,
     params: finalParams,
+    stations,
   };
 }
 
@@ -263,15 +285,17 @@ router.post('/', auth(['admin', 'engineer', 'monitoring']), async (req, res, nex
         const p = params[i];
         let rawPid = p && p.pid != null ? String(p.pid).trim() : '';
 
-        // Auto-generate on behalf of Stack Name (character + number) if not provided
+        // Auto-generate on behalf of Station Name / Stack Name (character + number) if not provided
         if (!rawPid) {
-          const stackName = p.name || p.stackName || `STACK ${i + 1}`;
-          rawPid = generateParamIdFromStack(stackName, p.key, site.siteCode);
+          const stationOrStack = p.stationName || p.name || p.stackName || `STATION ${i + 1}`;
+          rawPid = generateParamIdFromStack(stationOrStack, p.key, site.siteCode);
         }
 
         // Avoid duplicate within the same site
         if (siteUsedPids.has(rawPid.toUpperCase())) {
-          rawPid = `${rawPid}-${i + 1}`;
+          let suffix = 2;
+          while (siteUsedPids.has(`${rawPid}-${suffix}`.toUpperCase())) suffix++;
+          rawPid = `${rawPid}-${suffix}`;
         }
         siteUsedPids.add(rawPid.toUpperCase());
         resolvedPids.push(rawPid);
@@ -281,6 +305,7 @@ router.post('/', auth(['admin', 'engineer', 'monitoring']), async (req, res, nex
         siteCode: site.siteCode,
         key: p.key,
         name: p.name || p.key,
+        stationName: p.stationName ? String(p.stationName).trim() : null,
         pid: resolvedPids[i],
         unit: p.unit || '',
         limit: p.limit != null ? p.limit : 0,
@@ -373,22 +398,25 @@ router.put('/:id', auth(['admin', 'engineer', 'monitoring']), async (req, res, n
           const p = params[i];
           let rawPid = p && p.pid != null ? String(p.pid).trim() : '';
 
-          // Auto-generate on behalf of Stack Name (character + number) if not provided
+          // Auto-generate on behalf of Station Name / Stack Name (character + number) if not provided
           if (!rawPid) {
-            const stackName = p.name || p.stackName || `STACK ${i + 1}`;
-            rawPid = generateParamIdFromStack(stackName, p.key, site.siteCode);
+            const stationOrStack = p.stationName || p.name || p.stackName || `STATION ${i + 1}`;
+            rawPid = generateParamIdFromStack(stationOrStack, p.key, site.siteCode);
           }
 
           // Avoid duplicate within the same site
           if (siteUsedPids.has(rawPid.toUpperCase())) {
-            rawPid = `${rawPid}-${i + 1}`;
+            let suffix = 2;
+            while (siteUsedPids.has(`${rawPid}-${suffix}`.toUpperCase())) suffix++;
+            rawPid = `${rawPid}-${suffix}`;
           }
           siteUsedPids.add(rawPid.toUpperCase());
           resolvedPids.push(rawPid);
         }
 
         const rows = params.map((p, idx) => {
-          const ep = existingMap.get((p.pid || '').toUpperCase().trim()) || existingParams[idx];
+          const ep = existingMap.get((p.pid || '').toUpperCase().trim())
+            || existingMap.get((resolvedPids[idx] || '').toUpperCase().trim());
           const hasExistingVal = ep?.value != null && !isNaN(Number(ep.value));
           const hasPassedVal = p.value != null && p.value !== '' && p.value !== 'NA' && !isNaN(Number(p.value));
 
@@ -397,11 +425,15 @@ router.put('/:id', auth(['admin', 'engineer', 'monitoring']), async (req, res, n
           else if (hasExistingVal) val = Number(ep.value);
 
           const paramName = (p.name && String(p.name).trim()) ? String(p.name).trim() : (ep?.name || p.key);
+          const stationName = p.stationName !== undefined
+            ? (p.stationName && String(p.stationName).trim() ? String(p.stationName).trim() : null)
+            : (ep?.stationName || null);
 
           return {
             siteCode: site.siteCode,
             key: p.key,
             name: paramName,
+            stationName,
             pid: resolvedPids[idx],
             unit: p.unit || ep?.unit || '',
             limit: p.limit != null ? Number(p.limit) : (ep?.limit != null ? Number(ep.limit) : 0),
@@ -466,9 +498,10 @@ router.patch('/:id/params/:pid', auth(['admin', 'engineer', 'monitoring']), asyn
       return res.status(404).json({ error: `Parameter with PID "${cleanPid}" not found` });
     }
 
-    const { name, limit, min, unit, pid: newPid } = req.body;
+    const { name, stationName, limit, min, unit, pid: newPid } = req.body;
     const updates = {};
     if (name !== undefined) updates.name = name ? String(name).trim() : param.key;
+    if (stationName !== undefined) updates.stationName = stationName && String(stationName).trim() ? String(stationName).trim() : null;
     if (limit !== undefined && !isNaN(Number(limit))) updates.limit = Number(limit);
     if (min !== undefined) updates.min = min !== null ? Number(min) : null;
     if (newPid !== undefined && String(newPid).trim()) {

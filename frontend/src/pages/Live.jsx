@@ -207,7 +207,7 @@ function getDefaultUnitForParam(paramKey, originalUnit) {
   if (norm === 'pm' || norm === 'p-pm' || norm.includes('pm') || norm.includes('particulate') || norm.includes('dust') || norm.includes('spm') || norm.includes('stack')) {
     return 'mg/m³'; // Standard CPCB default when no site unit is configured
   }
-  if (norm === 'so2' || norm === 'nox' || norm === 'co' || norm === 'sox') return 'mg/Nm³';
+  if (norm === 'so2' || norm === 'nox' || norm === 'no' || norm === 'co' || norm === 'sox') return 'mg/Nm³';
   if (norm === 'cod' || norm === 'bod' || norm === 'tss') return 'mg/l';
   if (norm === 'ph') return 'pH';
   if (norm === 'flow') return 'm3/hr';

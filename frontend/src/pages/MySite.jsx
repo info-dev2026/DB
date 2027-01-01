@@ -1,8 +1,16 @@
-import { useState, useEffect } from 'react';
+import { Fragment, useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { SIG_LABEL, gradeParameter, isDataReceiving, formatParamValue } from '../utils/cpcb';
+import {
+  SIG_LABEL,
+  gradeParameter,
+  isDataReceiving,
+  formatParamValue,
+  groupParamsByStation,
+  stripStationPrefix,
+  resolveStationName,
+} from '../utils/cpcb';
 import { siteServiceAlert } from '../utils/serviceHelpers';
 import { getParamTelemetry } from '../utils/telemetry';
 import Panel from '../components/UI/Panel';
@@ -25,6 +33,10 @@ export default function MySite() {
   }, []);
 
   const site = sites.find((s) => s.id === session?.siteId);
+  const stationGroupsInfo = useMemo(
+    () => groupParamsByStation(site?.params || [], site),
+    [site]
+  );
 
   if (!site) {
     return <div className="empty">No site linked to this login.</div>;
@@ -175,60 +187,83 @@ export default function MySite() {
               </tr>
             </thead>
             <tbody>
-              {site.params.map((p, idx) => {
-                const tel = getParamTelemetry(p, site, now);
-                const displayName = p.name ? String(p.name).replace(/\bSO2\b/gi, 'SOX').replace(/SO₂/g, 'SOX') : (p.key === 'SO2' ? 'SOX' : p.key);
-                const displayKey = p.key === 'SO2' ? 'SOX' : p.key;
-                const isRec = isDataReceiving(p, site);
-                const valDisplay = formatParamValue(p, site);
-                const effectiveSig = isRec ? gradeParameter(p) : 'grey';
-                return (
-                  <tr key={p.pid || p.key + '-' + idx}>
-                    <td className="mono">{p.pid || '—'}</td>
-                    <td>
-                      <b>{displayName}</b>
-                    </td>
-                    <td className="mono">{displayKey}</td>
-                    <td
-                      className={
-                        'mono ' +
-                        (isRec && ['yellow', 'orange', 'red', 'purple'].includes(effectiveSig)
-                          ? 'val-exc'
-                          : (!isRec ? 'val-na' : ''))
-                      }
-                    >
-                      {valDisplay} {isRec ? (p.unit || '') : ''}
-                    </td>
-                    <td className="mono" style={{ whiteSpace: 'nowrap' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                        <span
+              {stationGroupsInfo.groups.map((grp) => (
+                <Fragment key={grp.name}>
+                  {stationGroupsInfo.hasNamedStations && (
+                    <tr className="tbl-station-row">
+                      <td colSpan={10}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span>{grp.icon}</span>
+                          <b style={{ fontSize: 12.5 }}>{grp.name}</b>
+                          <span style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+                            ({grp.params.length} param{grp.params.length === 1 ? '' : 's'})
+                          </span>
+                          <span className="status-pill" style={{ fontSize: 9.5, padding: '1px 6px', height: 18 }}>
+                            <span className={'status-dot ' + (grp.signal || 'grey')}></span>
+                            {SIG_LABEL[grp.signal] || grp.signal}
+                          </span>
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  {grp.params.map((p, idx) => {
+                    const tel = getParamTelemetry(p, site, now);
+                    const stName = resolveStationName(p, site);
+                    const rawName = p.name ? String(p.name).replace(/\bSO2\b/gi, 'SOX').replace(/SO₂/g, 'SOX') : (p.key === 'SO2' ? 'SOX' : p.key);
+                    const displayName = stName ? stripStationPrefix(rawName, stName, p.key) : rawName;
+                    const displayKey = p.key === 'SO2' ? 'SOX' : p.key;
+                    const isRec = isDataReceiving(p, site);
+                    const valDisplay = formatParamValue(p, site);
+                    const effectiveSig = isRec ? gradeParameter(p) : 'grey';
+                    return (
+                      <tr key={p.pid || p.key + '-' + idx}>
+                        <td className="mono">{p.pid || '—'}</td>
+                        <td>
+                          <b>{displayName}</b>
+                        </td>
+                        <td className="mono">{displayKey}</td>
+                        <td
                           className={
-                            tel.status === 'live'
-                              ? 'telemetry-live-dot'
-                              : tel.status === 'delayed'
-                              ? 'telemetry-delayed-dot'
-                              : 'telemetry-offline-dot'
+                            'mono ' +
+                            (isRec && ['yellow', 'orange', 'red', 'purple'].includes(effectiveSig)
+                              ? 'val-exc'
+                              : (!isRec ? 'val-na' : ''))
                           }
-                        ></span>
-                        <span><b>{tel.formattedTime}</b></span>
-                        <span className={`gld-time-pill ${tel.status}`} style={{ fontSize: 9 }}>
-                          {tel.timeAgoStr}
-                        </span>
-                      </div>
-                    </td>
-                    <td className="mono">{p.yToday || 0}</td>
-                    <td className="mono">{p.y30 || 0}</td>
-                    <td className="mono">{p.connHrs || 0}h</td>
-                    <td className="mono">{Math.round(p.stableHrs || 0)}h</td>
-                    <td>
-                      <span className="status-pill">
-                        <span className={'status-dot ' + (isRec ? effectiveSig : (p.signal || 'grey'))}></span>
-                        {SIG_LABEL[isRec ? effectiveSig : (p.signal || 'grey')]}
-                      </span>
-                    </td>
-                  </tr>
-                );
-              })}
+                        >
+                          {valDisplay} {isRec ? (p.unit || '') : ''}
+                        </td>
+                        <td className="mono" style={{ whiteSpace: 'nowrap' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                            <span
+                              className={
+                                tel.status === 'live'
+                                  ? 'telemetry-live-dot'
+                                  : tel.status === 'delayed'
+                                  ? 'telemetry-delayed-dot'
+                                  : 'telemetry-offline-dot'
+                              }
+                            ></span>
+                            <span><b>{tel.formattedTime}</b></span>
+                            <span className={`gld-time-pill ${tel.status}`} style={{ fontSize: 9 }}>
+                              {tel.timeAgoStr}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="mono">{p.yToday || 0}</td>
+                        <td className="mono">{p.y30 || 0}</td>
+                        <td className="mono">{p.connHrs || 0}h</td>
+                        <td className="mono">{Math.round(p.stableHrs || 0)}h</td>
+                        <td>
+                          <span className="status-pill">
+                            <span className={'status-dot ' + (isRec ? effectiveSig : (p.signal || 'grey'))}></span>
+                            {SIG_LABEL[isRec ? effectiveSig : (p.signal || 'grey')]}
+                          </span>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </Fragment>
+              ))}
             </tbody>
           </table>
         </div>

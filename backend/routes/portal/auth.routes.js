@@ -38,15 +38,22 @@ async function authenticateSite(code, password, res) {
     return res.status(401).json({ error: 'Industry code not found' });
   }
 
-  let ok = false;
-  if (site.passcode && (site.passcode.startsWith('$2a$') || site.passcode.startsWith('$2b$'))) {
-    ok = await bcrypt.compare(password, site.passcode);
-  } else {
-    ok = (site.passcode === password);
-  }
+  const isProtected = site.passwordProtected !== false;
 
-  if (!ok) {
-    return res.status(401).json({ error: 'Incorrect passcode' });
+  if (isProtected) {
+    if (!password) {
+      return res.status(401).json({ error: 'Passcode is required for this industry' });
+    }
+    let ok = false;
+    if (site.passcode && (site.passcode.startsWith('$2a$') || site.passcode.startsWith('$2b$'))) {
+      ok = await bcrypt.compare(password, site.passcode);
+    } else {
+      ok = (site.passcode === password);
+    }
+
+    if (!ok) {
+      return res.status(401).json({ error: 'Incorrect passcode' });
+    }
   }
 
   const token = jwt.sign(
@@ -70,6 +77,7 @@ async function authenticateSite(code, password, res) {
       siteId: site.siteCode,
       email: site.email || '',
       mobile: site.phone || '',
+      passwordProtected: isProtected,
     },
   });
 }
@@ -81,12 +89,12 @@ async function authenticateSite(code, password, res) {
 router.post('/login', async (req, res, next) => {
   try {
     const { role, login, password } = req.body;
-    if (!login || !password) {
+    if (!login || (!password && role !== 'industry')) {
       return res.status(400).json({ error: 'Login and password required' });
     }
 
     if (role === 'industry') {
-      return await authenticateSite(login, password, res);
+      return await authenticateSite(login, password || '', res);
     }
 
     if (role === 'monitoring' || String(login).toLowerCase().trim() === 'monitoring') {

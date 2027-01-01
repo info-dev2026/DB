@@ -4,6 +4,7 @@
    ============================================================ */
 
 const router = require('express').Router();
+const crypto = require('crypto');
 const { Site, Param, sequelize } = require('../../models');
 const auth = require('../../middleware/apiKeyAuth');
 const { broadcast } = require('../../services/socketService');
@@ -173,6 +174,7 @@ function toSiteJSON(site) {
     phone: plain.phone,
     email: plain.email,
     passcode: plain.passcode,
+    passwordProtected: plain.passwordProtected !== false,
 
     // Notification emails
     notifyEmails: Array.isArray(plain.notifyEmails) ? plain.notifyEmails : [],
@@ -247,21 +249,34 @@ router.post('/', auth(['admin', 'engineer', 'monitoring']), async (req, res, nex
   try {
     const body = { ...req.body };
 
+    /* ---------- Password protection (admin-only control) ---------- */
+    const isAdmin = req.user && req.user.role === 'admin';
+    const wantPasswordProtected =
+      isAdmin && typeof body.passwordProtected === 'boolean'
+        ? body.passwordProtected
+        : true;
+
     /* ---------- Passcode validation ---------- */
-    const passcode = (body.passcode || '').trim();
-    if (!passcode) {
-      await t.rollback();
-      return res.status(400).json({ error: 'Passcode is required' });
-    }
-    if (passcode.length < 4) {
-      await t.rollback();
-      return res.status(400).json({
-        error: 'Passcode must be at least 4 characters',
-      });
+    let passcode = (body.passcode || '').trim();
+    if (!wantPasswordProtected && !passcode) {
+      // Store an unguessable placeholder passcode to satisfy NOT NULL DB constraint
+      // while keeping the site publicly viewable without password.
+      passcode = 'OPEN-' + crypto.randomBytes(6).toString('hex');
+    } else {
+      if (!passcode) {
+        await t.rollback();
+        return res.status(400).json({ error: 'Passcode is required' });
+      }
+      if (passcode.length < 4) {
+        await t.rollback();
+        return res.status(400).json({
+          error: 'Passcode must be at least 4 characters',
+        });
+      }
     }
 
     /* ---------- Split site fields and params ---------- */
-    const { params = [], id, ...siteFields } = body;
+    const { params = [], id, passwordProtected: _pp, ...siteFields } = body;
 
     /* ---------- Normalize notification emails ---------- */
     siteFields.notifyEmails = cleanEmails(body.notifyEmails);
@@ -271,6 +286,7 @@ router.post('/', auth(['admin', 'engineer', 'monitoring']), async (req, res, nex
       {
         siteCode: id,
         passcode,
+        passwordProtected: wantPasswordProtected,
         ...siteFields,
       },
       { transaction: t }
@@ -368,8 +384,29 @@ router.put('/:id', auth(['admin', 'engineer', 'monitoring']), async (req, res, n
       siteFields.notifyEmails = cleanEmails(req.body.notifyEmails);
     }
 
+    /* ---------- Admin-only guard for passwordProtected ---------- */
+    const isAdmin = req.user && req.user.role === 'admin';
+    if ('passwordProtected' in siteFields) {
+      const requested = Boolean(siteFields.passwordProtected);
+      const current = site.passwordProtected !== false;
+      if (!isAdmin) {
+        if (requested !== current) {
+          await t.rollback();
+          return res.status(403).json({
+            error: 'Only Administrator can change password protection settings.',
+          });
+        }
+        delete siteFields.passwordProtected;
+      } else {
+        siteFields.passwordProtected = requested;
+      }
+    }
+
     /* ---------- Update site fields ---------- */
     if ('passcode' in siteFields && !String(siteFields.passcode).trim()) {
+      delete siteFields.passcode;
+    } else if (!isAdmin && 'passcode' in siteFields && site.passwordProtected === false) {
+      // Non-admin cannot re-lock an unprotected industry by modifying passcode
       delete siteFields.passcode;
     }
     await site.update(siteFields, { transaction: t });
@@ -556,6 +593,69 @@ router.post('/:id/sync', auth(), async (req, res, next) => {
 });
 
 /* ------------------------------------------------------------
+   PATCH /api/portal/sites/:id/password-protection — ADMIN ONLY
+   Allows Administrator to remove password (make industry URL public)
+   or re-enable password protection (optionally updating passcode).
+   No other role is permitted.
+   ------------------------------------------------------------ */
+router.patch('/:id/password-protection', auth('admin'), async (req, res, next) => {
+  try {
+    const site = await Site.findOne({ where: { siteCode: req.params.id } });
+    if (!site) return res.status(404).json({ error: 'Site not found' });
+
+    const { passwordProtected, action, passcode } = req.body || {};
+    let nextProtected;
+    if (typeof passwordProtected === 'boolean') {
+      nextProtected = passwordProtected;
+    } else if (action === 'remove' || action === 'disable') {
+      nextProtected = false;
+    } else if (action === 'enable' || action === 'protect') {
+      nextProtected = true;
+    } else {
+      return res.status(400).json({
+        error: 'Provide passwordProtected (boolean) or action ("remove" | "enable").',
+      });
+    }
+
+    const updates = { passwordProtected: nextProtected };
+
+    if (passcode !== undefined && String(passcode).trim()) {
+      const cleanPass = String(passcode).trim();
+      if (cleanPass.length < 4) {
+        return res.status(400).json({ error: 'Passcode must be at least 4 characters.' });
+      }
+      updates.passcode = cleanPass;
+    } else if (nextProtected && (!site.passcode || String(site.passcode).trim().length < 4)) {
+      return res.status(400).json({
+        error: 'A passcode (min 4 characters) is required to enable password protection.',
+      });
+    }
+
+    await site.update(updates);
+
+    const updated = await Site.findOne({
+      where: { id: site.id },
+      include: [{ model: Param, as: 'params' }],
+    });
+    const json = toSiteJSON(updated);
+    broadcast('site:update', {
+      siteId: json.id,
+      signal: json.signal,
+      passwordProtected: json.passwordProtected,
+      params: json.params,
+    });
+    res.json({
+      ok: true,
+      id: json.id,
+      passwordProtected: json.passwordProtected,
+      site: json,
+    });
+  } catch (e) {
+    next(e);
+  }
+});
+
+/* ------------------------------------------------------------
    PATCH /api/portal/sites/:id/state — start/stop/visibility
    ------------------------------------------------------------ */
 router.patch('/:id/state', auth(['admin', 'engineer', 'monitoring']), async (req, res, next) => {
@@ -563,7 +663,16 @@ router.patch('/:id/state', auth(['admin', 'engineer', 'monitoring']), async (req
     const site = await Site.findOne({ where: { siteCode: req.params.id } });
     if (!site) return res.status(404).json({ error: 'Not found' });
 
-    await site.update(req.body);
+    const patch = { ...req.body };
+    if (req.user.role !== 'admin') {
+      if ('passwordProtected' in patch || 'passcode' in patch) {
+        return res.status(403).json({
+          error: 'Only Administrator can change password protection settings.',
+        });
+      }
+    }
+
+    await site.update(patch);
 
     const updated = await Site.findOne({
       where: { id: site.id },

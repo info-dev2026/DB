@@ -63,7 +63,7 @@ function EmailRow({ value, onChange, onRemove }) {
    ============================================================ */
 export default function AddSite() {
   const { session } = useAuth();
-  const { sites, createSite, updateSite, deleteSite, patchSiteState } = useData();
+  const { sites, createSite, updateSite, deleteSite, patchSiteState, setSitePasswordProtection } = useData();
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState(null);
   const [searchParams, setSearchParams] = useSearchParams();
@@ -158,6 +158,43 @@ export default function AddSite() {
     }
   };
 
+  const getPublicUrl = (siteId) =>
+    `${window.location.origin}/view/${encodeURIComponent(siteId)}`;
+
+  const copyPublicUrl = async (s) => {
+    const url = getPublicUrl(s.id);
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success(`URL copied for ${s.name}: ${url}`);
+    } catch {
+      toast.success(`Direct URL: ${url}`);
+    }
+  };
+
+  const togglePasswordProtection = async (s) => {
+    if (!isAdmin) return;
+    const isCurrentlyProtected = s.passwordProtected !== false;
+    const nextProtected = !isCurrentlyProtected;
+
+    if (!nextProtected) {
+      const ok = window.confirm(
+        `Remove password protection for "${s.name}" (${s.id})?\n\nAnyone with the URL will be able to view its live parameter values directly without a password:\n${getPublicUrl(s.id)}`
+      );
+      if (!ok) return;
+    }
+
+    try {
+      await setSitePasswordProtection(s.id, { passwordProtected: nextProtected });
+      if (!nextProtected) {
+        toast.success(`Password removed! Live values are now open at /view/${s.id}`);
+      } else {
+        toast.success(`Password protection enabled for "${s.name}".`);
+      }
+    } catch (e) {
+      toast.error(e.message || 'Failed to update password protection');
+    }
+  };
+
   return (
     <>
       <div className="page-head">
@@ -201,13 +238,14 @@ export default function AddSite() {
                 <th>Status</th>
                 {isAdmin && <th>Data feed</th>}
                 {isAdmin && <th>Visibility</th>}
+                {isAdmin && <th>Password</th>}
                 <th>Actions</th>
               </tr>
             </thead>
             <tbody>
               {list.length === 0 ? (
                 <tr>
-                  <td colSpan={isAdmin ? 6 : 4}>
+                  <td colSpan={isAdmin ? 7 : 4}>
                     <div className="empty">No site matches your search.</div>
                   </td>
                 </tr>
@@ -256,6 +294,38 @@ export default function AddSite() {
                         </button>
                       </td>
                     )}
+                    {isAdmin && (
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                          <button
+                            type="button"
+                            className={'btn btn-sm ' + (s.passwordProtected !== false ? 'btn-ghost' : 'btn-secondary')}
+                            onClick={() => togglePasswordProtection(s)}
+                            title={
+                              s.passwordProtected !== false
+                                ? 'Click to remove password so anyone with URL can view values'
+                                : 'Click to enable password protection again'
+                            }
+                            style={
+                              s.passwordProtected !== false
+                                ? {}
+                                : { color: '#059669', borderColor: 'rgba(16, 185, 129, 0.4)', background: 'rgba(16, 185, 129, 0.08)' }
+                            }
+                          >
+                            {s.passwordProtected !== false ? '🔓 Remove Password' : '🔒 Enable Password'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            onClick={() => copyPublicUrl(s)}
+                            title={`Copy direct URL: ${getPublicUrl(s.id)}`}
+                            style={{ padding: '4px 8px' }}
+                          >
+                            🔗 URL
+                          </button>
+                        </div>
+                      </td>
+                    )}
                     <td style={{ whiteSpace: 'nowrap' }}>
                       <button
                         className="btn btn-sm btn-ghost"
@@ -293,6 +363,7 @@ export default function AddSite() {
         <SiteForm
           existing={editing.id ? editing : null}
           sites={sites}
+          isAdmin={isAdmin}
           onClose={() => setEditing(null)}
           onSubmit={async (body, isEdit) => {
             try {
@@ -313,7 +384,7 @@ export default function AddSite() {
 /* ============================================================
    Site form
    ============================================================ */
-function SiteForm({ existing, onClose, onSubmit }) {
+function SiteForm({ existing, isAdmin = false, onClose, onSubmit }) {
   const initialStations = useMemo(() => {
     if (existing?.params?.length) {
       return paramsToStations(existing.params, existing);
@@ -341,6 +412,7 @@ function SiteForm({ existing, onClose, onSubmit }) {
     contact: existing?.contact || '',
     phone: existing?.phone || '',
     passcode: existing?.passcode || '',
+    passwordProtected: existing?.passwordProtected !== false,
     notifyEmails: initialEmails,
     stations: initialStations,
   });
@@ -376,13 +448,19 @@ function SiteForm({ existing, onClose, onSubmit }) {
       return;
     }
 
-    /* Passcode is mandatory — no default */
+    /* Passcode is mandatory only when passwordProtected is enabled */
+    const wantProtected = isAdmin ? form.passwordProtected !== false : (existing?.passwordProtected !== false);
     const passcode = (form.passcode || '').trim();
-    if (!passcode) {
-      toast.error('Industry passcode is required.');
-      return;
-    }
-    if (passcode.length < 4) {
+    if (wantProtected) {
+      if (!passcode) {
+        toast.error('Industry passcode is required when password protection is enabled.');
+        return;
+      }
+      if (passcode.length < 4) {
+        toast.error('Passcode must be at least 4 characters.');
+        return;
+      }
+    } else if (passcode && passcode.length < 4) {
       toast.error('Passcode must be at least 4 characters.');
       return;
     }
@@ -436,7 +514,8 @@ function SiteForm({ existing, onClose, onSubmit }) {
         etp: +form.etp || 0,
         contact: form.contact || '-',
         phone: form.phone || '-',
-        passcode,
+        ...(passcode ? { passcode } : {}),
+        ...(isAdmin ? { passwordProtected: wantProtected } : {}),
         ganga: form.category.includes('Ganga'),
         notifyEmails: cleanedEmails,
         params,
@@ -617,23 +696,67 @@ function SiteForm({ existing, onClose, onSubmit }) {
         {/* ---------- Manual passcode ---------- */}
         <div className="fg">
           <label>
-            Industry Passcode <span className="req">*</span>
+            Industry Passcode {(isAdmin ? form.passwordProtected !== false : true) && <span className="req">*</span>}
           </label>
           <input
             type="text"
             value={form.passcode}
             onChange={(e) => setForm({ ...form, passcode: e.target.value })}
-            placeholder="Enter a passcode (min 4 characters)"
+            placeholder={
+              isAdmin && form.passwordProtected === false
+                ? 'Optional (Password protection is OFF)'
+                : 'Enter a passcode (min 4 characters)'
+            }
             autoComplete="off"
           />
           <div className="hint">
-            Required. This is what the industry enters to log in with the
-            site code. There is <b>no default</b> — you must set it manually.
+            {isAdmin && form.passwordProtected === false
+              ? 'Password is removed — anyone with the direct URL can view live values.'
+              : 'Used by the industry to log in or unlock the direct URL.'}
           </div>
         </div>
 
-        {/* Empty cell to keep the grid aligned */}
-        <div className="fg"></div>
+        {/* ---------- Admin-only Password Protection Toggle ---------- */}
+        <div className="fg">
+          {isAdmin ? (
+            <>
+              <label>URL Access &amp; Password Protection (Admin Only)</label>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  padding: '8px 12px',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                  background: form.passwordProtected === false ? 'rgba(16, 185, 129, 0.08)' : 'var(--surface-2)',
+                }}
+              >
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: form.passwordProtected === false ? '#059669' : 'var(--ink)' }}>
+                  {form.passwordProtected === false ? '🔓 Open URL (No Password)' : '🔒 Password Protected'}
+                </span>
+                <button
+                  type="button"
+                  className={'btn btn-sm ' + (form.passwordProtected === false ? 'btn-primary' : 'btn-ghost')}
+                  onClick={() =>
+                    setForm((f) => ({
+                      ...f,
+                      passwordProtected: f.passwordProtected === false ? true : false,
+                    }))
+                  }
+                >
+                  {form.passwordProtected === false ? 'Enable Password' : 'Remove Password'}
+                </button>
+              </div>
+              {form.id && (
+                <div className="hint">
+                  Direct URL: <code>{window.location.origin}/view/{form.id.trim().toUpperCase()}</code>
+                </div>
+              )}
+            </>
+          ) : null}
+        </div>
       </div>
 
       {/* ---------- Notification emails ---------- */}

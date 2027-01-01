@@ -109,7 +109,12 @@ async function request(path, opts = {}) {
   }
 
   /* ---------- Auto-logout on token expiry ---------- */
-  if (res.status === 401 && !path.includes('/auth/login') && !path.includes('/live')) {
+  if (
+    res.status === 401 &&
+    !path.includes('/auth/login') &&
+    !path.includes('/live') &&
+    !path.includes('/public/')
+  ) {
     forceLogout();
     throw new Error('Session expired. Please sign in again.');
   }
@@ -204,6 +209,12 @@ export const api = {
     }
   },
   patchSiteState: (id, body)  => request('/sites/' + id + '/state', { method: 'PATCH', body }),
+  setSitePasswordProtection: (id, body) =>
+    request('/sites/' + encodeURIComponent(id) + '/password-protection', { method: 'PATCH', body }),
+  getPublicSite: (id) =>
+    request('/public/sites/' + encodeURIComponent(id)),
+  unlockPublicSite: (id, passcode) =>
+    request('/public/sites/' + encodeURIComponent(id) + '/unlock', { method: 'POST', body: { passcode } }),
   deleteSite:     (id)        => request('/sites/' + id, { method: 'DELETE' }),
   getNextParamId: (count = 1) => request('/sites/next-param-id?count=' + count),
   syncTelemetry:  async (id)  => {

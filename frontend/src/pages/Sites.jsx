@@ -759,6 +759,21 @@ export default function Sites() {
                         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                           <b>{s.name}</b>
                           {s.isNew && <span className="new-badge">NEW</span>}
+                          {s.passwordProtected === false && (
+                            <span
+                              className="badge"
+                              style={{
+                                background: 'rgba(16, 185, 129, 0.14)',
+                                color: '#059669',
+                                border: '1px solid rgba(16, 185, 129, 0.35)',
+                                fontSize: 9.5,
+                                padding: '1px 6px',
+                              }}
+                              title={`Open URL without password: ${window.location.origin}/view/${s.id}`}
+                            >
+                              🔓 Public URL
+                            </span>
+                          )}
                         </div>
                         <div style={{ color: 'var(--ink-3)', fontSize: 11, marginTop: 2 }}>
                           📍 {s.loc || '—'}

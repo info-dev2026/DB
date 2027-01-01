@@ -26,13 +26,15 @@ export default function SiteDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const { session } = useAuth();
-  const { sites, refreshAll, syncTelemetry, updateParam, updateSite } = useData();
+  const { sites, refreshAll, syncTelemetry, updateParam, updateSite, setSitePasswordProtection } = useData();
   const [now, setNow] = useState(Date.now());
   const [refreshing, setRefreshing] = useState(false);
   const [editParam, setEditParam] = useState(null);
   const [savingParam, setSavingParam] = useState(false);
   const [stationModal, setStationModal] = useState(null); // null | { targetStationName: string | null }
   const [cpcbStatus, setCpcbStatus] = useState(null);
+  const [togglingPwd, setTogglingPwd] = useState(false);
+  const isAdmin = session?.role === 'admin';
 
   // 10-second ticker to dynamically update elapsed times
   useEffect(() => {
@@ -85,6 +87,42 @@ export default function SiteDetail() {
       toast.error('Failed to sync telemetry data');
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const publicUrl = `${window.location.origin}/view/${encodeURIComponent(site.id)}`;
+
+  const handleTogglePasswordProtection = async () => {
+    if (!isAdmin) return;
+    const isProtected = site.passwordProtected !== false;
+    const nextProtected = !isProtected;
+    if (!nextProtected) {
+      const ok = window.confirm(
+        `Remove password protection for "${site.name}" (${site.id})?\n\nAnyone opening this URL will directly see its live values:\n${publicUrl}`
+      );
+      if (!ok) return;
+    }
+    setTogglingPwd(true);
+    try {
+      await setSitePasswordProtection(site.id, { passwordProtected: nextProtected });
+      toast.success(
+        nextProtected
+          ? 'Password protection enabled for this industry.'
+          : `Password removed! Open URL: ${publicUrl}`
+      );
+    } catch (e) {
+      toast.error(e.message || 'Failed to update password protection');
+    } finally {
+      setTogglingPwd(false);
+    }
+  };
+
+  const handleCopyPublicUrl = async () => {
+    try {
+      await navigator.clipboard.writeText(publicUrl);
+      toast.success('Direct industry URL copied!');
+    } catch {
+      toast.success(`URL: ${publicUrl}`);
     }
   };
 
@@ -152,6 +190,46 @@ export default function SiteDetail() {
         </div>
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {isAdmin && (
+            <>
+              <button
+                type="button"
+                className={'btn btn-sm ' + (site.passwordProtected !== false ? 'btn-ghost' : 'btn-secondary')}
+                onClick={handleTogglePasswordProtection}
+                disabled={togglingPwd}
+                title={
+                  site.passwordProtected !== false
+                    ? 'Admin only: Remove password so URL shows live values directly'
+                    : 'Admin only: Lock URL again with industry passcode'
+                }
+                style={
+                  site.passwordProtected !== false
+                    ? { display: 'inline-flex', alignItems: 'center', gap: 5 }
+                    : {
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        color: '#059669',
+                        borderColor: 'rgba(16, 185, 129, 0.4)',
+                        background: 'rgba(16, 185, 129, 0.08)',
+                      }
+                }
+              >
+                <span>{site.passwordProtected !== false ? '🔓' : '🔒'}</span>
+                <span>{site.passwordProtected !== false ? 'Remove Password' : 'Enable Password'}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={handleCopyPublicUrl}
+                title={`Copy direct URL: ${publicUrl}`}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                <span>🔗</span>
+                <span>Copy URL</span>
+              </button>
+            </>
+          )}
           {session?.role !== 'industry' && (
             <button
               className="btn btn-primary btn-sm"

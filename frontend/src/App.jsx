@@ -22,6 +22,7 @@ import Security from './pages/Security';
 import Account from './pages/Account';
 import Live from './pages/Live';
 import Monitoring from './pages/Monitoring';
+import PublicSiteView from './pages/PublicSiteView';
 
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { DataProvider } from './context/DataContext';
@@ -40,19 +41,23 @@ function Protected({ children, roles }) {
 function Shell() {
   const { session } = useAuth();
 
-  if (!session) {
-    return (
-      <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="*" element={<Navigate to="/login" replace />} />
-      </Routes>
-    );
-  }
-
-  const homePath = session.role === 'industry' ? '/mysite' : (session.role === 'monitoring' ? '/monitoring' : '/');
+  const homePath = session
+    ? (session.role === 'industry' ? '/mysite' : (session.role === 'monitoring' ? '/monitoring' : '/'))
+    : '/login';
 
   return (
     <Routes>
+      {/* Direct industry URLs — publicly accessible if Admin removed password protection */}
+      <Route path="/view/:id" element={<PublicSiteView />} />
+      <Route path="/industry/:id" element={<PublicSiteView />} />
+
+      {!session ? (
+        <>
+          <Route path="/login" element={<Login />} />
+          <Route path="*" element={<Navigate to="/login" replace />} />
+        </>
+      ) : (
+        <>
       <Route path="/login" element={<Navigate to={homePath} replace />} />
       <Route path="/" element={<Layout />}>
         <Route
@@ -225,6 +230,8 @@ function Shell() {
 
         <Route path="*" element={<Navigate to={homePath} replace />} />
       </Route>
+        </>
+      )}
     </Routes>
   );
 }

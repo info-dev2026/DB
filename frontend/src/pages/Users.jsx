@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import toast from 'react-hot-toast';
 import { useData } from '../context/DataContext';
+import { useAuth } from '../context/AuthContext';
 import Panel from '../components/UI/Panel';
 import Modal from '../components/UI/Modal';
 
@@ -12,7 +13,9 @@ const ROLE_COLOR = {
 };
 
 export default function Users() {
-  const { users, sites, addEngineer, deleteUser, updateUserPassword } = useData();
+  const { session } = useAuth();
+  const isAdmin = session?.role === 'admin';
+  const { users, sites, addEngineer, deleteUser, updateUserPassword, setSitePasswordProtection } = useData();
 
   /* Add Engineer form state */
   const [showAddForm, setShowAddForm] = useState(true);
@@ -360,10 +363,15 @@ export default function Users() {
                 <th>Role</th>
                 <th>Site Code (Login)</th>
                 <th>Contact</th>
+                <th>Password Status</th>
+                {isAdmin && <th style={{ textAlign: 'right' }}>URL / Access (Admin Only)</th>}
               </tr>
             </thead>
             <tbody>
-              {sites.map((s) => (
+              {sites.map((s) => {
+                const isProtected = s.passwordProtected !== false;
+                const url = `${window.location.origin}/view/${encodeURIComponent(s.id)}`;
+                return (
                 <tr key={s.id} style={{ background: 'var(--surface-2)' }}>
                   <td>{s.name}</td>
                   <td>
@@ -377,8 +385,68 @@ export default function Users() {
                   </td>
                   <td className="mono">{s.id || s.siteCode}</td>
                   <td className="mono">{s.phone || s.contact || '—'}</td>
+                  <td>
+                    <span
+                      className="badge"
+                      style={{
+                        background: isProtected ? 'rgba(100, 116, 139, 0.14)' : 'rgba(16, 185, 129, 0.14)',
+                        color: isProtected ? 'var(--ink-2)' : '#059669',
+                        border: isProtected ? '1px solid var(--border)' : '1px solid rgba(16, 185, 129, 0.35)',
+                        fontSize: 11,
+                        fontWeight: 600,
+                      }}
+                    >
+                      {isProtected ? '🔒 Protected' : '🔓 Open URL (No Pass)'}
+                    </span>
+                  </td>
+                  {isAdmin && (
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <div style={{ display: 'inline-flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className={'btn btn-sm ' + (isProtected ? 'btn-ghost' : 'btn-secondary')}
+                          onClick={async () => {
+                            if (isProtected) {
+                              const ok = window.confirm(
+                                `Remove password protection for "${s.name}" (${s.id})?\n\nAnyone opening ${url} will see live values without a password.`
+                              );
+                              if (!ok) return;
+                            }
+                            try {
+                              await setSitePasswordProtection(s.id, { passwordProtected: !isProtected });
+                              toast.success(
+                                isProtected
+                                  ? `Password removed! Direct URL: ${url}`
+                                  : `Password protection enabled for "${s.name}".`
+                              );
+                            } catch (err) {
+                              toast.error(err.message || 'Failed to update password protection');
+                            }
+                          }}
+                        >
+                          {isProtected ? '🔓 Remove Password' : '🔒 Enable Password'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-ghost"
+                          onClick={async () => {
+                            try {
+                              await navigator.clipboard.writeText(url);
+                              toast.success('Direct URL copied!');
+                            } catch {
+                              toast.success(`URL: ${url}`);
+                            }
+                          }}
+                          title={`Copy ${url}`}
+                        >
+                          🔗 Copy URL
+                        </button>
+                      </div>
+                    </td>
+                  )}
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -25,8 +25,8 @@ const HINTS = {
   },
   industry: {
     u: 'Industry code', up: 'e.g. TEST_2026',
-    p: 'Passcode', pp: 'your passcode',
-    hint: 'Sign in with your Industry Code and Passcode. Contact your administrator if you have not received a passcode.',
+    p: 'Passcode (blank if no password)', pp: 'your passcode (optional if removed)',
+    hint: 'Sign in with your Industry Code and Passcode. If Admin removed password protection, you can leave Passcode blank or open /view/YOUR_CODE directly.',
   },
 };
 
@@ -52,8 +52,8 @@ export default function Login() {
   const submit = async (e) => {
     e?.preventDefault();
     const effectiveLogin = role === 'monitoring' ? (loginVal.trim() || 'monitoring') : loginVal.trim();
-    if (!effectiveLogin || !passVal) {
-      setErr('Enter both fields.');
+    if (!effectiveLogin || (!passVal && role !== 'industry')) {
+      setErr(role === 'industry' ? 'Enter your Industry Code.' : 'Enter both fields.');
       return;
     }
     setErr('');

@@ -162,6 +162,7 @@ function normalizeSite(s) {
 
   return {
     ...s,
+    passwordProtected: s.passwordProtected !== false,
     connectivity: effectiveConnectivity,
     signal: effectiveSignal,
     params: normalizedParams,
@@ -417,6 +418,7 @@ export function DataProvider({ children }) {
               signal: u.signal || s.signal,
               connectivity: u.connectivity || 'live',
               running: u.running !== undefined ? u.running : true,
+              passwordProtected: u.passwordProtected !== undefined ? u.passwordProtected : s.passwordProtected,
               params: u.params || s.params,
               lastData: u.lastData || 'just now',
               lastSeenAt: u.lastSeenAt || new Date().toISOString(),
@@ -542,6 +544,22 @@ export function DataProvider({ children }) {
   };
   const deleteSite = async (id) => { await api.deleteSite(id); await refreshAll(); };
   const patchSiteState = async (id, patch) => { await api.patchSiteState(id, patch); await refreshAll(); };
+  const setSitePasswordProtection = async (id, body) => {
+    const res = await api.setSitePasswordProtection(id, body);
+    setSites((prev) =>
+      prev.map((s) =>
+        s.id === id || s.siteCode === id
+          ? {
+              ...s,
+              passwordProtected: res?.passwordProtected !== undefined ? res.passwordProtected : body.passwordProtected,
+              ...(res?.site?.passcode ? { passcode: res.site.passcode } : {}),
+            }
+          : s
+      )
+    );
+    await refreshAll();
+    return res;
+  };
   const createComplaint = async (body) => {
     await api.createComplaint(body);
     if (!USE_REAL_BACKEND) await refreshAll();
@@ -691,6 +709,7 @@ export function DataProvider({ children }) {
         updateParam,
         deleteSite,
         patchSiteState,
+        setSitePasswordProtection,
         createComplaint,
         updateComplaint,
         renewContract,

@@ -261,8 +261,18 @@ export const mockApi = {
     const code = login.trim().toUpperCase();
     const site = findSite(db, code);
     if (!site) throw new Error('Industry code not found.');
-    if (password !== site.passcode) throw new Error('Incorrect passcode. Default is 1234.');
-    return { user: { role: 'industry', name: site.name, siteId: site.id } };
+    const isProtected = site.passwordProtected !== false;
+    if (isProtected && password !== site.passcode) {
+      throw new Error('Incorrect passcode. Default is 1234.');
+    }
+    return {
+      user: {
+        role: 'industry',
+        name: site.name,
+        siteId: site.id,
+        passwordProtected: isProtected,
+      },
+    };
   },
 
   /* ---------- sites ---------- */
@@ -345,6 +355,51 @@ export const mockApi = {
     if (patch.running === true)  site.connectivity = 'live';
     saveDB(db);
     return { ...site };
+  },
+
+  async setSitePasswordProtection(id, { passwordProtected, action, passcode }) {
+    await delay();
+    const db = getDB();
+    const site = findSite(db, id);
+    if (!site) throw new Error('Site not found.');
+    const nextProtected =
+      typeof passwordProtected === 'boolean'
+        ? passwordProtected
+        : !(action === 'remove' || action === 'disable');
+    site.passwordProtected = nextProtected;
+    if (passcode && String(passcode).trim().length >= 4) {
+      site.passcode = String(passcode).trim();
+    }
+    saveDB(db);
+    return { ok: true, id: site.id, passwordProtected: nextProtected, site: { ...site } };
+  },
+
+  async getPublicSite(id) {
+    await delay();
+    const db = getDB();
+    const site = findSite(db, id);
+    if (!site) throw new Error('Industry not found.');
+    const isProtected = site.passwordProtected !== false;
+    if (isProtected) {
+      return {
+        ok: true,
+        locked: true,
+        passwordProtected: true,
+        site: { id: site.id, siteCode: site.id, name: site.name, sector: site.sector, loc: site.loc, spcb: site.spcb, passwordProtected: true },
+      };
+    }
+    return { ok: true, locked: false, passwordProtected: false, site: { ...site } };
+  },
+
+  async unlockPublicSite(id, passcode) {
+    await delay();
+    const db = getDB();
+    const site = findSite(db, id);
+    if (!site) throw new Error('Industry not found.');
+    if (site.passwordProtected !== false && passcode !== site.passcode) {
+      throw new Error('Incorrect industry passcode.');
+    }
+    return { ok: true, locked: false, passwordProtected: site.passwordProtected !== false, site: { ...site } };
   },
 
   async syncTelemetry(id) {

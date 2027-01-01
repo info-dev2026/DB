@@ -113,6 +113,12 @@ module.exports = (sequelize) => {
         type: DataTypes.STRING(255),
         allowNull: false,
       },
+      passwordProtected: {
+        type: DataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: true,
+        field: 'password_protected',
+      },
       loggerKey: {
         type: DataTypes.STRING(128),
         unique: true,

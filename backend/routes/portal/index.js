@@ -1,6 +1,7 @@
 const router = require('express').Router();
 
 router.use('/auth', require('./auth.routes'));
+router.use('/public', require('./public.routes'));
 router.use('/sites', require('./sites.routes'));
 router.use('/alerts', require('./alerts.routes'));
 router.use('/complaints', require('./complaints.routes'));

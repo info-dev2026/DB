@@ -171,12 +171,30 @@ async function seedIfEmpty() {
   logger.info('   sales / Qz5!Nt7#GxR2VkM9');
 }
 
+/* ---------- Ensure optional schema columns exist safely ---------- */
+async function ensureSchemaColumns() {
+  try {
+    await sequelize.query(`
+      ALTER TABLE sites
+      ADD COLUMN IF NOT EXISTS password_protected BOOLEAN NOT NULL DEFAULT TRUE;
+    `);
+    await sequelize.query(`
+      ALTER TABLE params
+      ADD COLUMN IF NOT EXISTS station_name VARCHAR(150) DEFAULT NULL;
+    `);
+    logger.info('✅ Schema columns verified (password_protected, station_name)');
+  } catch (e) {
+    logger.warn('⚠️ Schema column check skipped: ' + e.message);
+  }
+}
+
 /* ---------- Boot ---------- */
 (async () => {
   try {
     await sequelize.authenticate();
     logger.info('✅ Postgres connected');
 
+    await ensureSchemaColumns();
     await seedIfEmpty();
 
     const PORT = process.env.PORT || 4000;

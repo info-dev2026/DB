@@ -201,14 +201,22 @@ export function DataProvider({ children }) {
     try {
       if (USE_REAL_BACKEND) {
         try {
-          const [s, a, c, u, cr] = await Promise.all([
+          const [s, a, c, u, cr, ppStatuses] = await Promise.all([
             realApi.listSites(),
             realApi.listAlerts(),
             realApi.listComplaints(),
             realApi.listUsers ? realApi.listUsers().catch(() => mockApi.listUsers()) : mockApi.listUsers(),
             mockApi.getCreds(),
+            realApi.getPasswordProtectionStatuses ? realApi.getPasswordProtectionStatuses().catch(() => null) : Promise.resolve(null),
           ]);
-          setSites((s || []).map(normalizeSite));
+          const mergedSites = (s || []).map((site) => {
+            const code = site.id || site.siteCode;
+            if (ppStatuses && code && code in ppStatuses) {
+              return normalizeSite({ ...site, passwordProtected: ppStatuses[code] });
+            }
+            return normalizeSite(site);
+          });
+          setSites(mergedSites);
           setAlerts((a || []).map(normalizeAlert));
           setComplaints(c);
           if (u) setUsers(u);

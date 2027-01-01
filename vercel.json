@@ -93,6 +93,26 @@
       "destination": "/api/next-param-id"
     },
     {
+      "source": "/api/portal/sites/:siteId/password-protection",
+      "destination": "/api/password-protection?siteId=:siteId"
+    },
+    {
+      "source": "/api/password-protection",
+      "destination": "/api/password-protection"
+    },
+    {
+      "source": "/api/portal/public/sites/:siteId/unlock",
+      "destination": "/api/public-site?siteId=:siteId"
+    },
+    {
+      "source": "/api/portal/public/sites/:siteId",
+      "destination": "/api/public-site?siteId=:siteId"
+    },
+    {
+      "source": "/api/public-site",
+      "destination": "/api/public-site"
+    },
+    {
       "source": "/api/sites/next-param-id",
       "destination": "/api/next-param-id"
     },

@@ -209,12 +209,82 @@ export const api = {
     }
   },
   patchSiteState: (id, body)  => request('/sites/' + id + '/state', { method: 'PATCH', body }),
-  setSitePasswordProtection: (id, body) =>
-    request('/sites/' + encodeURIComponent(id) + '/password-protection', { method: 'PATCH', body }),
-  getPublicSite: (id) =>
-    request('/public/sites/' + encodeURIComponent(id)),
-  unlockPublicSite: (id, passcode) =>
-    request('/public/sites/' + encodeURIComponent(id) + '/unlock', { method: 'POST', body: { passcode } }),
+  getPasswordProtectionStatuses: async () => {
+    const isProdBrowser = typeof window !== 'undefined' && !isLocal;
+    if (isProdBrowser) {
+      try {
+        const token = getToken();
+        const res = await fetch('/api/password-protection', {
+          headers: {
+            Accept: 'application/json',
+            ...(token ? { Authorization: 'Bearer ' + token } : {}),
+          },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.ok && data.statuses) return data.statuses;
+        }
+      } catch {}
+    }
+    return null;
+  },
+  setSitePasswordProtection: async (id, body) => {
+    const isProdBrowser = typeof window !== 'undefined' && !isLocal;
+    if (isProdBrowser) {
+      const token = getToken();
+      const res = await fetch('/api/password-protection?siteId=' + encodeURIComponent(id), {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          ...(token ? { Authorization: 'Bearer ' + token } : {}),
+        },
+        body: JSON.stringify({ siteId: id, ...body }),
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch {}
+      if (res.ok && data && data.ok) return data;
+      if (res.status === 401 || res.status === 403 || res.status === 400 || res.status === 404) {
+        throw new Error((data && data.error) || ('HTTP ' + res.status));
+      }
+    }
+    return request('/sites/' + encodeURIComponent(id) + '/password-protection', { method: 'PATCH', body });
+  },
+  getPublicSite: async (id) => {
+    const isProdBrowser = typeof window !== 'undefined' && !isLocal;
+    if (isProdBrowser) {
+      const res = await fetch('/api/public-site?siteId=' + encodeURIComponent(id), {
+        headers: { Accept: 'application/json' },
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch {}
+      if (res.ok && data && data.ok) return data;
+      if (res.status === 404 || res.status === 400) {
+        throw new Error((data && data.error) || ('HTTP ' + res.status));
+      }
+    }
+    return request('/public/sites/' + encodeURIComponent(id));
+  },
+  unlockPublicSite: async (id, passcode) => {
+    const isProdBrowser = typeof window !== 'undefined' && !isLocal;
+    if (isProdBrowser) {
+      const res = await fetch('/api/public-site?siteId=' + encodeURIComponent(id), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ siteId: id, passcode }),
+      });
+      const text = await res.text();
+      let data = null;
+      try { data = text ? JSON.parse(text) : null; } catch {}
+      if (res.ok && data && data.ok) return data;
+      if (res.status === 401 || res.status === 400 || res.status === 404) {
+        throw new Error((data && data.error) || ('HTTP ' + res.status));
+      }
+    }
+    return request('/public/sites/' + encodeURIComponent(id) + '/unlock', { method: 'POST', body: { passcode } });
+  },
   deleteSite:     (id)        => request('/sites/' + id, { method: 'DELETE' }),
   getNextParamId: (count = 1) => request('/sites/next-param-id?count=' + count),
   syncTelemetry:  async (id)  => {
